@@ -1,0 +1,39 @@
+# --- Secrets -----------------------------------------------------------------
+# Discord token and other settings. Commit .env.example (names only) instead.
+.env
+.env.*
+!.env.example
+
+# --- Dependencies ------------------------------------------------------------
+# Reinstall with `npm install`. (Also holds Kokoro's downloaded voice model cache.)
+node_modules/
+
+# --- Personal data -----------------------------------------------------------
+# Everyone's saved conversations, corrections and memory notes (SQLite),
+# plus recordings saved when DEBUG_AUDIO=1.
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# --- Large model files -------------------------------------------------------
+# Whisper + VAD models (~700 MB). Re-download from
+# https://huggingface.co/ggerganov/whisper.cpp and https://huggingface.co/ggml-org/whisper-vad
+models/
+*.bin
+
+# --- Generated audio ---------------------------------------------------------
+voice-samples/
+*.wav
+
+# --- Build output & logs -----------------------------------------------------
+dist/
+*.tsbuildinfo
+*.log
+npm-debug.log*
+
+# --- OS / editor files -------------------------------------------------------
+.DS_Store
+.vscode/
+.idea/
+*.swp
