@@ -1,0 +1,186 @@
+# My English Teacher 🗣️
+
+A Discord bot you practise English with **by voice**. Join a voice channel, run
+`/join-channel`, and talk. The bot listens, replies out loud like a friend or a
+teacher, and posts your mistakes with corrections in the text channel.
+
+All the AI runs **locally on your Mac**: speech recognition, the "brain" and the
+voice. It's free, needs no API keys, and conversations never leave your computer.
+
+```
+ You speak in Discord ──► Whisper (speech → text)
+                              │
+                              ▼
+                   Gemma via Ollama (reply + corrections)
+                              │
+          ┌───────────────────┴───────────────────┐
+          ▼                                       ▼
+ Kokoro (text → natural voice)         Text channel: what you said,
+ played back in the voice channel      the reply, ✏️ corrections
+```
+
+## Features
+
+- **Two personas**:
+  - **friend** chats casually and only flags clear mistakes.
+  - **teacher** catches every mistake and says the main fix out loud.
+  - Switch any time with `/mode`.
+- **Practise with friends.** Everyone joins one voice channel. The tutor knows
+  who is speaking, answers people by name and keeps corrections separate.
+- **Remembers you.** After each session it updates short notes about each
+  person (interests, level, weak points) and picks up from there next time.
+- **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
+  per 10 sentences, and recent corrections.
+- **Per-person summary** when the session ends.
+- **Natural voice.** Kokoro neural TTS, streamed sentence by sentence so the bot
+  starts talking quickly.
+- **Robust listening.** Loudness check, voice-activity detection and a
+  hallucination filter stop background noise from turning into made-up words.
+- **Privacy.** Data stays in a local SQLite file, and `/forget-me` deletes
+  everything about you.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/join-channel [channel] [mode]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`) |
+| `/mode friend\|teacher` | Switch persona mid-session |
+| `/leave` | End the session and post a summary for each person |
+| `/progress [user]` | Show your progress (or a friend's) |
+| `/forget-me` | Delete everything saved about you |
+
+The session also ends by itself when everyone leaves the voice channel.
+
+## Requirements
+
+- **macOS on Apple Silicon.** It's tested on an M4 Pro with 24 GB RAM. Plan for
+  at least 16 GB, because the language model alone uses about 8 GB.
+- **Node.js 22.18+.** It runs the TypeScript files directly and uses the
+  built-in `node:sqlite`.
+- **[Homebrew](https://brew.sh)**
+- About **10 GB of free disk space** for the models.
+
+## Setup
+
+### 1. Install the tools
+
+```bash
+brew install whisper-cpp ollama
+brew services start ollama          # runs Ollama in the background
+ollama pull gemma3:12b              # the tutor's "brain" (~8 GB)
+npm install                         # also installs Kokoro (voice)
+```
+
+### 2. Download the speech models
+
+```bash
+mkdir -p models && cd models
+# Speech recognition (~570 MB)
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+# Voice activity detection (~1 MB)
+curl -LO https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+cd ..
+```
+
+Kokoro's voice model (~80 MB) downloads automatically on the first run.
+
+### 3. Create the Discord bot
+
+1. Go to the [Discord Developer Portal](https://discord.com/developers/applications)
+   and choose **New Application**.
+2. Under **Bot**, choose **Reset Token** and copy it. Keep it secret.
+3. Under **General Information**, copy the **Application ID**.
+4. Under **OAuth2 → URL Generator**:
+   - Tick the scopes `bot` and `applications.commands`.
+   - Tick the permissions **View Channels**, **Send Messages**, **Embed Links**,
+     **Connect** and **Speak**.
+   - Open the generated URL to invite the bot to your server.
+
+### 4. Configure
+
+```bash
+cp .env.example .env
+```
+
+Fill in at least:
+
+```env
+DISCORD_TOKEN=your-bot-token
+DISCORD_CLIENT_ID=your-application-id
+```
+
+### 5. Run
+
+```bash
+node build.ts     # register the slash commands (once, and after adding commands)
+npm start
+```
+
+You should see `✅ Logged in as …`. Join a voice channel in Discord, run
+`/join-channel`, and say hello!
+
+## Configuration
+
+Everything is optional except the Discord settings. Set these in `.env`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DISCORD_TOKEN` | — | Bot token (required) |
+| `DISCORD_CLIENT_ID` | — | Application ID (required, used by `build.ts`) |
+| **Brain** | | |
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | Any OpenAI-compatible chat server |
+| `LLM_MODEL` | `gemma3:12b` | Model that writes the replies and corrections |
+| `LLM_API_KEY` | `ollama` | Only needed for non-local servers |
+| **Voice** | | |
+| `TTS_ENGINE` | `kokoro` | `kokoro` (natural) or `say` (macOS built-in) |
+| `KOKORO_VOICE` | `af_heart` | e.g. `af_bella`, `am_michael`, `bf_emma`, `bm_george` |
+| `KOKORO_SPEED` | `1.0` | Lower is slower |
+| `KOKORO_PAUSE_MS` | `200` | Pause between sentences |
+| `SAY_VOICE` / `SAY_RATE` | `Samantha` / `165` | Only used when `TTS_ENGINE=say` |
+| **Listening** | | |
+| `WHISPER_MODEL` | `models/ggml-large-v3-turbo-q5_0.bin` | Smaller models (e.g. `ggml-base.en.bin`) are faster but less accurate |
+| `WHISPER_VAD_MODEL` | `models/ggml-silero-v5.1.2.bin` | Voice activity detection model |
+| `WHISPER_BIN` | `whisper-cli` | Path to the whisper.cpp binary |
+| `DEBUG_AUDIO` | off | `1` saves what the bot heard to `data/debug-audio/`. This records everyone's voice, so use it only for troubleshooting. |
+| **Other** | | |
+| `TUTOR_DB` | `data/tutor.db` | Where conversations and progress are stored |
+| `AUDIO_PROVIDER` | `local` | `openai` uses OpenAI's cloud speech instead (needs `OPENAI_API_KEY`, plus optional `OPENAI_STT_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`) |
+
+## Project structure
+
+```
+src/
+├── index.ts                  Discord client, command routing, auto-end when the channel empties
+├── commands/                 Slash commands (join-channel, mode, leave, progress, forget-me)
+├── voice/
+│   ├── session.ts            One tutoring session: turn-taking, speakers, saving, summaries
+│   └── audio.ts              Discord Opus → PCM decoding
+├── ai/
+│   ├── ai.ts                 Replies (LLM), memory notes, summaries; picks the audio provider
+│   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
+│   └── prompts.ts            Friend/teacher personas and memory prompts
+└── db/store.ts               SQLite storage: users, sessions, messages, corrections
+build.ts                      Registers slash commands with Discord
+```
+
+## Good to know
+
+- **Take turns.** The bot handles one speaker at a time and ignores speech while
+  it's thinking or talking.
+- **Expect a reply about 5–7 s after you stop talking.** Most of that time is
+  the language model.
+- **A lone "Thank you." is ignored** because it's Whisper's most common
+  hallucination on silence. Anything longer goes through normally.
+- **Whisper sometimes "fixes" grammar as it transcribes** (for example "buyed"
+  becomes "buy"), so a few mistakes may slip past the tutor.
+- **Your Mac must stay awake** while you practise.
+
+## Privacy
+
+Everything you say is transcribed and stored locally in `data/tutor.db`, so the
+tutor can track progress and remember people. Nothing is sent to external
+services with the default settings. Tell friends before they join. The bot also
+announces this when a session starts. Anyone can remove their data with
+`/forget-me`.
+
+`data/`, `models/` and `.env` are git-ignored and never committed.
