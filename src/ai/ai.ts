@@ -1,7 +1,12 @@
 import OpenAI, { toFile } from "openai";
 import { Readable } from "node:stream";
 import { StreamType } from "@discordjs/voice";
-import { type Mode, PROFILE_PROMPT, SUMMARY_PROMPT, systemPrompt } from "./prompts.ts";
+import {
+  type Mode,
+  PROFILE_PROMPT,
+  SUMMARY_PROMPT,
+  systemPrompt,
+} from "./prompts.ts";
 import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
 import { pcmToWav } from "../voice/audio.ts";
 
@@ -51,27 +56,56 @@ export async function transcribe(pcm: Buffer, context = ""): Promise<string> {
   return result.text.trim();
 }
 
-/** `memory` is extra system-prompt text, e.g. what we remember about the people present. */
-export async function chat(history: Turn[], mode: Mode, memory = ""): Promise<TutorReply> {
-  const completion = await llm().chat.completions.create({
-    model: llmModel(),
-    response_format: { type: "json_object" },
-    messages: [{ role: "system", content: systemPrompt(mode) + memory }, ...history],
-  });
-
-  const raw = completion.choices[0]?.message?.content || "{}";
-  try {
-    const parsed = JSON.parse(raw);
-    return {
-      reply: String(parsed.reply ?? "").trim(),
-      corrections: Array.isArray(parsed.corrections)
-        ? parsed.corrections.filter((c: any) => c?.said && c?.better)
-        : [],
-    };
-  } catch {
-    return { reply: raw, corrections: [] };
+/**
+ * Ask the model for JSON. Ollama occasionally cuts an answer off mid-way, which
+ * leaves broken JSON, so try once more before giving up (json = null).
+ */
+async function chatJson(messages: OpenAI.ChatCompletionMessageParam[], temperature?: number) {
+  let raw = "{}";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const completion = await llm().chat.completions.create({
+      model: llmModel(),
+      response_format: { type: "json_object" },
+      ...(temperature === undefined ? {} : { temperature }),
+      messages,
+    });
+    raw = completion.choices[0]?.message?.content || "{}";
+    try {
+      return { raw, json: JSON.parse(raw) as any };
+    } catch {
+      if (attempt === 1) console.warn(`Model returned broken JSON (${raw.length} chars), retrying…`);
+    }
   }
+  return { raw, json: null };
 }
+
+const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/**
+ * `memory` is extra system-prompt text, e.g. what we remember about the people present.
+ */
+export async function chat(
+  history: Turn[],
+  mode: Mode,
+  memory = "",
+): Promise<TutorReply> {
+  const { raw, json } = await chatJson([
+    { role: "system", content: systemPrompt(mode) + memory },
+    ...history,
+  ]);
+  if (!json) return { reply: raw, corrections: [] };
+  return {
+    reply: str(json.reply),
+    corrections: Array.isArray(json.corrections)
+      ? json.corrections.filter(
+          (c: any) => c?.said && c?.better && words(c.said).join(" ") !== words(c.better).join(" "),
+        )
+      : [],
+  };
+}
+
+const words = (t: string) =>
+  t.toLowerCase().replace(/[^a-z' ]/g, " ").split(/\s+/).filter(Boolean);
 
 /** Voice engine when AUDIO_PROVIDER=local: "kokoro" (natural, default) or "say" (macOS). */
 const useKokoro = () => (process.env.TTS_ENGINE ?? "kokoro") === "kokoro";
@@ -93,10 +127,13 @@ const forSpeech = (text: string) =>
 export type Speech = { stream: Readable; type: StreamType };
 
 /** Returns audio that @discordjs/voice can play without ffmpeg. */
-export async function speak(rawText: string, mode: Mode): Promise<Speech> {
+/** `speedFactor` < 1 speaks slower (e.g. 0.8 after "slower please"). */
+export async function speak(rawText: string, mode: Mode, speedFactor = 1): Promise<Speech> {
   const text = forSpeech(rawText);
   if (!useOpenAIAudio()) {
-    const stream = useKokoro() ? await speakKokoro(text) : await speakLocal(text);
+    const stream = useKokoro()
+      ? await speakKokoro(text, speedFactor)
+      : await speakLocal(text, speedFactor);
     return { stream, type: StreamType.Raw };
   }
   const response = await openai().audio.speech.create({
@@ -104,6 +141,7 @@ export async function speak(rawText: string, mode: Mode): Promise<Speech> {
     voice: TTS_VOICE,
     input: text,
     response_format: "opus",
+    speed: speedFactor,
     instructions:
       mode === "teacher"
         ? "Speak clearly and a little slowly, like a kind, patient English teacher."
@@ -155,3 +193,4 @@ export async function updateProfile(
   });
   return completion.choices[0]?.message?.content?.trim() || oldProfile;
 }
+

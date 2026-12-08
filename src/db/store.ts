@@ -55,6 +55,7 @@ function open(): DatabaseSync {
       created_at  TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS corrections_by_user ON corrections(user_id, session_id);
+
   `);
   return db;
 }
@@ -200,3 +201,4 @@ export function getProgress(userId: string): Progress {
     recent,
   };
 }
+

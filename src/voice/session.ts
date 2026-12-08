@@ -20,16 +20,22 @@ import {
 } from "../ai/ai.ts";
 import { greeting, peopleBlock, type Mode } from "../ai/prompts.ts";
 import * as store from "../db/store.ts";
-import { opusStreamToPcm, pcmDurationSeconds } from "./audio.ts";
+import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
+import { matchVoiceCommand } from "./commands.ts";
 
 const MIN_UTTERANCE_SECONDS = 0.6;
 const SILENCE_END_MS = 1000;
 const MAX_HISTORY_TURNS = 30;
+/** How much real voice it takes to interrupt the tutor while it's talking. */
+const BARGE_IN_MS = 400;
+/** Speaking speed after "slower please". */
+const SLOW_SPEED = 0.8;
 
 export const sessions = new Map<string, TutorSession>();
 
 type Participant = { id: string; name: string; profile: string };
 export type PersonSummary = { name: string; summary: string };
+type Phase = "idle" | "thinking" | "speaking";
 
 export class TutorSession {
   readonly guild: Guild;
@@ -43,9 +49,17 @@ export class TutorSession {
   private player: AudioPlayer;
   private history: Turn[] = [];
   private participants = new Map<string, Participant>();
-  private busy = false;
   private stopping: Promise<PersonSummary[]> | null = null;
   private listening = new Set<string>();
+
+  /** idle = waiting for someone; thinking = transcribing/answering; speaking = playing audio. */
+  private phase: Phase = "idle";
+  /** Turns run one at a time, in order. */
+  private tail: Promise<void> = Promise.resolve();
+  /** Last thing the tutor said out loud (for "say that again"). */
+  private lastSpoken = "";
+  private speedFactor = 1;
+
 
   constructor(opts: {
     guild: Guild;
@@ -76,18 +90,22 @@ export class TutorSession {
     return this.stopping !== null;
   }
 
-  async start() {
+  /** Greet everyone. */
+  start(): Promise<void> {
     warmUp().catch((err) => console.error("LLM warm-up failed:", err));
-    const text = greeting(this.mode);
-    this.history.push({ role: "assistant", content: text });
-    store.addMessage(this.sessionId, null, text);
-    await this.post(`🤖 **Tutor (${this.mode}):** ${text}`);
-    await this.say(text);
+    return this.enqueue(async () => {
+      const text = greeting(this.mode);
+      this.remember(null, text);
+      await this.post(`🤖 **Tutor (${this.mode}):** ${text}`);
+      await this.say(text);
+    });
   }
 
   setMode(mode: Mode) {
     this.mode = mode;
   }
+
+  // ---- session end ------------------------------------------------------------
 
   /**
    * End the session: disconnect, then write a summary and update the memory
@@ -109,6 +127,7 @@ export class TutorSession {
     for (const person of this.participants.values()) {
       const corrections = store.getSessionCorrections(this.sessionId, person.id);
       const said = store.getSessionMessages(this.sessionId, person.id);
+      if (said.length === 0) continue;
       try {
         results.push({ name: person.name, summary: await summarize(corrections) });
         store.setProfile(person.id, await updateProfile(person.name, person.profile, said, corrections));
@@ -118,6 +137,8 @@ export class TutorSession {
     }
     return results;
   }
+
+  // ---- listening ----------------------------------------------------------------
 
   private async participant(userId: string): Promise<Participant> {
     const known = this.participants.get(userId);
@@ -137,69 +158,138 @@ export class TutorSession {
 
   private onSpeakingStart(userId: string) {
     if (userId === this.botUserId || this.stopping) return;
-    // Ignore speech while we're already listening to this user, or while
-    // the tutor is thinking/speaking (simple turn-taking).
-    if (this.listening.has(userId) || this.busy) return;
+    if (this.listening.has(userId)) return;
+    // While the tutor is transcribing/thinking, ignore new speech (simple turn-taking).
+    if (this.phase === "thinking") return;
 
     this.listening.add(userId);
+    const startedWhileSpeaking = this.phase === "speaking";
+    const meter = new VoiceMeter();
+    let interrupted = false;
+
     const opusStream = this.connection.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_END_MS },
     });
 
-    opusStreamToPcm(opusStream)
-      .then((pcm) => this.handleUtterance(userId, pcm))
+    const onChunk = (chunk: Buffer) => {
+      meter.push(chunk);
+      if (interrupted || this.phase !== "speaking") return;
+      if (meter.voicedMs >= BARGE_IN_MS) {
+        // Barge-in: real speech while the tutor talks → stop talking and listen.
+        interrupted = true;
+        console.log(`Barge-in by ${this.participants.get(userId)?.name ?? userId}`);
+        this.player.stop(true);
+      }
+    };
+
+    opusStreamToPcm(opusStream, onChunk)
+      .then((pcm) => {
+        if (this.stopping || pcmDurationSeconds(pcm) < MIN_UTTERANCE_SECONDS) return;
+        // Started while the tutor was talking and had little real voice
+        // (a cough, "mm-hmm", the mic picking up noise) → ignore. If the tutor
+        // simply finished first and this was real speech, it goes through.
+        if (startedWhileSpeaking && !interrupted && meter.voicedMs < BARGE_IN_MS) return;
+        // Not an interruption, and a turn started meanwhile → keep simple turn-taking.
+        if (!interrupted && this.phase !== "idle") return;
+        return this.enqueue(() => this.handleUtterance(userId, pcm));
+      })
       .catch((err) => console.error("Failed to process utterance:", err))
       .finally(() => this.listening.delete(userId));
   }
 
-  private async handleUtterance(userId: string, pcm: Buffer) {
-    if (this.busy || this.stopping) return;
-    if (pcmDurationSeconds(pcm) < MIN_UTTERANCE_SECONDS) return;
-
-    this.busy = true;
-    try {
-      const lastTutorLine = [...this.history].reverse().find((t) => t.role === "assistant");
-      const text = await transcribe(pcm, lastTutorLine?.content ?? "");
-      if (!text) return;
-      const person = await this.participant(userId);
-      await this.post(`🗣 **${person.name}:** ${text}`);
-      store.addMessage(this.sessionId, userId, text);
-
-      this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
-      this.history = this.history.slice(-MAX_HISTORY_TURNS);
-
-      const memory = peopleBlock([...this.participants.values()]);
-      const { reply, corrections } = await chat(this.history, this.mode, memory);
-      if (!reply || this.stopping) return;
-      this.history.push({ role: "assistant", content: reply });
-      store.addMessage(this.sessionId, null, reply);
-      store.addCorrections(this.sessionId, userId, corrections);
-
-      await this.post(`🤖 **Tutor:** ${reply}`, corrections, person.name);
-      await this.say(reply);
-    } catch (err) {
-      console.error("Tutor turn failed:", err);
-      await this.post("⚠️ Sorry, something went wrong on that turn. Please try again.");
-    } finally {
-      this.busy = false;
-    }
+  /** Run turns one after another (an interruption waits for the cut-off turn to finish). */
+  private enqueue(fn: () => Promise<void>): Promise<void> {
+    const run = this.tail.then(async () => {
+      if (this.stopping) return;
+      this.phase = "thinking";
+      try {
+        await fn();
+      } catch (err) {
+        console.error("Tutor turn failed:", err);
+        await this.post("⚠️ Sorry, something went wrong on that turn. Please try again.");
+      } finally {
+        this.phase = "idle";
+      }
+    });
+    this.tail = run.catch(() => {});
+    return run;
   }
 
-  /** Speak text and resolve when playback finishes. */
-  private async say(text: string) {
-    const { stream, type } = await speak(text, this.mode);
+  private async handleUtterance(userId: string, pcm: Buffer) {
+    const text = await transcribe(pcm, this.lastSpoken);
+    if (!text) return;
+    const person = await this.participant(userId);
+    await this.post(`🗣 **${person.name}:** ${text}`);
+    store.addMessage(this.sessionId, userId, text);
+
+    // 1) Spoken requests the bot handles itself (no language model needed).
+    const command = matchVoiceCommand(text);
+    if (command === "repeat" && this.lastSpoken) {
+      await this.post("🔁 _Repeating…_");
+      return this.say(this.lastSpoken);
+    }
+    if (command === "slower" && this.lastSpoken) {
+      this.speedFactor = SLOW_SPEED;
+      await this.post('🐢 _Speaking slower from now on. Say "normal speed" to change back._');
+      return this.say(this.lastSpoken);
+    }
+    if (command === "normal-speed") {
+      this.speedFactor = 1;
+      await this.post("🐇 _Back to normal speed._");
+      return this.say("Sure, back to normal speed.", false);
+    }
+
+    // 2) Normal conversation.
+    this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
+    this.history = this.history.slice(-MAX_HISTORY_TURNS);
+
+    const memory = peopleBlock([...this.participants.values()]);
+    const { reply, corrections } = await chat(this.history, this.mode, memory);
+    if (!reply || this.stopping) return;
+    this.history.push({ role: "assistant", content: reply });
+    store.addMessage(this.sessionId, null, reply);
+    store.addCorrections(this.sessionId, userId, corrections);
+
+    await this.post(`🤖 **Tutor:** ${reply}`, corrections, person.name);
+    await this.say(reply);
+  }
+
+  /** Add a tutor line to the conversation history and the database. */
+  private remember(userId: string | null, text: string) {
+    this.history.push({ role: "assistant", content: text });
+    store.addMessage(this.sessionId, userId, text);
+  }
+
+  // ---- speaking & posting ---------------------------------------------------------
+
+  /** Speak text and resolve when playback finishes (or is interrupted). */
+  private async say(text: string, rememberForRepeat = true) {
+    if (this.stopping) return;
+    if (rememberForRepeat) this.lastSpoken = text;
+    const { stream, type } = await speak(text, this.mode, this.speedFactor);
     const resource = createAudioResource(stream, { inputType: type });
+    this.phase = "speaking";
     this.player.play(resource);
     try {
       await entersState(this.player, AudioPlayerStatus.Playing, 10_000);
       await entersState(this.player, AudioPlayerStatus.Idle, 5 * 60_000);
     } catch (err) {
       console.error("Playback did not complete:", err);
+    } finally {
+      this.phase = "thinking";
+    }
+  }
+
+  private async send(message: { content?: string; embeds?: EmbedBuilder[] }) {
+    if (!this.textChannel) return;
+    try {
+      await this.textChannel.send(message);
+    } catch (err) {
+      console.error("Failed to post message:", err);
     }
   }
 
   async post(content: string, corrections: Correction[] = [], forName = "") {
-    if (!this.textChannel) return;
     const embeds =
       corrections.length > 0
         ? [
@@ -214,11 +304,7 @@ export class TutorSession {
               ),
           ]
         : [];
-    try {
-      await this.textChannel.send({ content: content.slice(0, 2000), embeds });
-    } catch (err) {
-      console.error("Failed to post message:", err);
-    }
+    await this.send({ content: content.slice(0, 2000), embeds });
   }
 }
 
@@ -231,3 +317,4 @@ export function summaryEmbeds(results: PersonSummary[]): EmbedBuilder[] {
       .setDescription(r.summary.slice(0, 4000) || "No summary."),
   );
 }
+

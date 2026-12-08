@@ -168,12 +168,12 @@ function wavData(wav: Buffer): Buffer {
  * Speak text with the macOS `say` command.
  * Returns raw 48 kHz stereo s16le PCM, i.e. StreamType.Raw for @discordjs/voice.
  */
-export async function speakLocal(text: string): Promise<Readable> {
+export async function speakLocal(text: string, speedFactor = 1): Promise<Readable> {
   return withTempDir(async (dir) => {
     const outPath = join(dir, "reply.wav");
     await run("say", [
       "-v", SAY_VOICE,
-      "-r", SAY_RATE,
+      "-r", String(Math.round(Number(SAY_RATE) * speedFactor)),
       "-o", outPath,
       "--file-format=WAVE",
       "--data-format=LEI16@48000",
@@ -256,11 +256,11 @@ function sentences(text: string): string[] {
  * Speak text with Kokoro. Returns 48 kHz stereo s16le PCM (StreamType.Raw),
  * generated sentence by sentence so the bot starts talking quickly.
  */
-export async function speakKokoro(text: string): Promise<Readable> {
+export async function speakKokoro(text: string, speedFactor = 1): Promise<Readable> {
   const tts = await loadKokoro();
   const voice = KOKORO_VOICE();
-  const speed = KOKORO_SPEED();
-  const pauseMs = KOKORO_PAUSE_MS();
+  const speed = KOKORO_SPEED() * speedFactor;
+  const pauseMs = Math.round(KOKORO_PAUSE_MS() / Math.min(1, speedFactor)); // slower → longer pauses
   const parts = sentences(text);
   async function* generate() {
     for (let i = 0; i < parts.length; i++) {

@@ -29,6 +29,10 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   who is speaking, answers people by name and keeps corrections separate.
 - **Remembers you.** After each session it updates short notes about each
   person (interests, level, weak points) and picks up from there next time.
+- **Interrupt any time.** Start talking while the tutor speaks and it stops and
+  listens, like a real conversation. Say **"say that again"** to hear the last
+  answer again, or **"slower please"** to make the tutor speak slower for the
+  rest of the session ("normal speed" switches back).
 - **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
   per 10 sentences, and recent corrections.
 - **Per-person summary** when the session ends.
@@ -48,6 +52,14 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/leave` | End the session and post a summary for each person |
 | `/progress [user]` | Show your progress (or a friend's) |
 | `/forget-me` | Delete everything saved about you |
+
+You can also just **say** these while talking:
+
+| Say | What happens |
+|---|---|
+| "Say that again", "Sorry?", "Pardon?", "Repeat please" | The tutor repeats its last answer |
+| "Slower please", "Too fast", "Slow down" | It repeats the answer slower and stays slower for the session |
+| "Normal speed", "Faster please" | Back to normal speed |
 
 The session also ends by itself when everyone leaves the voice channel.
 
@@ -153,10 +165,11 @@ src/
 ├── index.ts                  Discord client, command routing, auto-end when the channel empties
 ├── commands/                 Slash commands (join-channel, mode, leave, progress, forget-me)
 ├── voice/
-│   ├── session.ts            One tutoring session: turn-taking, speakers, saving, summaries
-│   └── audio.ts              Discord Opus → PCM decoding
+│   ├── session.ts            One tutoring session: turn queue, barge-in, saving, summaries
+│   ├── commands.ts           Spoken requests ("say that again", "slower please")
+│   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), memory notes, summaries; picks the audio provider
+│   ├── ai.ts                 Replies (LLM), memory notes, summaries
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
 └── db/store.ts               SQLite storage: users, sessions, messages, corrections
@@ -165,8 +178,9 @@ build.ts                      Registers slash commands with Discord
 
 ## Good to know
 
-- **Take turns.** The bot handles one speaker at a time and ignores speech while
-  it's thinking or talking.
+- **Take turns.** The bot handles one speaker at a time. While it's *thinking*,
+  new speech is ignored. While it's *talking*, you can interrupt it, but about
+  0.4 s of real speech is needed, so coughs and "mm-hmm" don't stop it.
 - **Expect a reply about 5–7 s after you stop talking.** Most of that time is
   the language model.
 - **A lone "Thank you." is ignored** because it's Whisper's most common
