@@ -38,6 +38,11 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   item, asking for directions, or booking a table. When it ends you get a list
   of useful phrases, with translations, saved to the notebook of everyone who
   took part.
+- **Learn new words from day one.** `/learn <topic>` teaches you 5 new words
+  about any topic (travel, cooking, job interview…), matched to your level and
+  skipping words you already have. In a voice session the tutor explains them
+  out loud and keeps using them in the conversation until you've used each one
+  yourself (🎯 in the chat).
 - **Vocabulary notebook.** Words you were missing or used wrongly (for example
   "the place where you borrow books" gives "library", and "I was very worry"
   gives "worried") are saved automatically per person, with a simple English
@@ -62,6 +67,7 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/join-channel [channel] [mode] [scenario]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play |
 | `/mode friend\|teacher` | Switch persona mid-session |
 | `/scenario <situation>\|off` | Start a role-play, or end it and get useful phrases |
+| `/learn <topic> [words]` | Learn 3–8 new words about a topic (default 5). Works without a voice session too |
 | `/vocab [user]` | Show your vocabulary notebook (or a friend's) |
 | `/quiz [questions]` | Spoken quiz on your notebook words (default 5 questions) |
 | `/leave` | End the session and post a summary for each person |
@@ -188,7 +194,7 @@ src/
 │   ├── quiz.ts               One spoken vocabulary quiz
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), vocabulary, quiz grading, phrases, memory notes, summaries
+│   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz grading, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts

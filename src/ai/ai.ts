@@ -4,6 +4,7 @@ import { StreamType } from "@discordjs/voice";
 import {
   type Mode,
   PROFILE_PROMPT,
+  learnPrompt,
   phrasesPrompt,
   QUIZ_GRADE_PROMPT,
   SUMMARY_PROMPT,
@@ -188,6 +189,24 @@ export async function scenarioPhrases(scenario: Scenario, learnerLines: string[]
     0.3,
   );
   return toVocabItems(json?.phrases, 8);
+}
+
+/** Starter words for a topic, matched to the learner's level and skipping words they already have. */
+export async function learnWords(
+  topic: string,
+  count: number,
+  profile: string,
+  known: string[],
+): Promise<VocabItem[]> {
+  const { json } = await chatJson(
+    [
+      { role: "system", content: learnPrompt(topic, count, profile, known) },
+      { role: "user", content: `Give me ${count} words about: ${topic}` },
+    ],
+    0.5,
+  );
+  const knownSet = new Set(known.map((k) => k.toLowerCase()));
+  return toVocabItems(json?.words, count).filter((w) => !knownSet.has(w.phrase.toLowerCase()));
 }
 
 export type QuizKind = "recall" | "use";

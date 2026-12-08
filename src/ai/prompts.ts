@@ -88,6 +88,26 @@ ${known.map((p) => `- ${p.name}: ${p.profile.trim()}`).join("\n")}
 Use this naturally (e.g. ask about something they mentioned before, or gently practise a known weak point). Don't recite it.`;
 };
 
+/** What the tutor should weave into conversation for someone learning new words. */
+export const practiceBlock = (items: { name: string; words: string[] }[]) => {
+  const active = items.filter((i) => i.words.length);
+  if (active.length === 0) return "";
+  return `
+
+NEW WORDS BEING PRACTISED (taught with /learn):
+${active.map((i) => `- ${i.name}: ${i.words.join(", ")}`).join("\n")}
+Naturally use these words in your replies and ask questions that make the learner use them (one word at a time, don't list them all). Keep it a normal conversation, not a lesson.`;
+};
+
+/** Teach starter words for a topic. Returns JSON. */
+export const learnPrompt = (topic: string, count: number, level: string, known: string[]) => `You are an English teacher choosing new vocabulary for one learner (native language: ${nativeLanguage()}).
+Topic: "${topic}".
+${level ? `What we know about the learner: ${level}` : "Learner's level is unknown: assume around A2-B1."}
+Choose ${count} English words or short phrases (1-4 words) about this topic that are useful in everyday conversation and slightly above the learner's level. Mix nouns, verbs and useful expressions. Avoid very basic words (car, food, go, eat).
+${known.length ? `Do NOT choose any of these (already in their notebook): ${known.slice(0, 200).join(", ")}.` : ""}
+Respond with JSON: {"words": [{"phrase": string, "meaning_en": string, "meaning_native": string, "example": string}]}
+"meaning_en": a short simple English definition. "meaning_native": the meaning in ${nativeLanguage()}. "example": one short natural sentence a learner could say about their own life.`;
+
 export const PROFILE_PROMPT = `You keep short private notes about one English learner so their tutor can remember them next time.
 You get the current notes, what the learner said in today's session, and the mistakes they made today.
 Write the UPDATED notes in plain text, at most 80 words, covering:

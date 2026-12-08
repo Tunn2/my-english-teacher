@@ -9,6 +9,7 @@ import { warmUp } from "./ai/ai.ts";
 import {
   forgetMe,
   joinVoiceChannel as joinVoiceChannelCommand,
+  learn,
   leave,
   mode,
   progress,
@@ -31,6 +32,7 @@ commands.set(forgetMe.data.name, forgetMe);
 commands.set(scenario.data.name, scenario);
 commands.set(vocab.data.name, vocab);
 commands.set(quiz.data.name, quiz);
+commands.set(learn.data.name, learn);
 
 const client = new Client({
   intents: [

@@ -293,3 +293,11 @@ export function recordQuizResult(vocabId: number, correct: boolean): void {
   ).run(box, `+${BOX_INTERVAL_DAYS[box]} days`, correct ? 1 : 0, correct ? 0 : 1, vocabId);
 }
 
+/** Every phrase in a person's notebook (to avoid teaching the same word twice). */
+export function allPhrases(userId: string): string[] {
+  return open()
+    .prepare("SELECT phrase FROM vocab WHERE user_id = ? ORDER BY id DESC")
+    .all(userId)
+    .map((r: any) => r.phrase as string);
+}
+

@@ -11,6 +11,7 @@ import { EmbedBuilder, type Guild, type SendableChannels } from "discord.js";
 import {
   chat,
   extractVocab,
+  saidTarget,
   scenarioPhrases,
   speak,
   summarize,
@@ -21,7 +22,7 @@ import {
   type Turn,
   type VocabItem,
 } from "../ai/ai.ts";
-import { greeting, peopleBlock, type Mode } from "../ai/prompts.ts";
+import { greeting, peopleBlock, practiceBlock, type Mode } from "../ai/prompts.ts";
 import type { Scenario } from "../ai/scenarios.ts";
 import * as store from "../db/store.ts";
 import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
@@ -71,6 +72,8 @@ export class TutorSession {
   /** Who spoke during the current role-play (they get its useful phrases in their notebook). */
   private scenarioSpeakers = new Set<string>();
   private quiz: QuizRun | null = null;
+  /** Words from /learn that each person is practising: userId → phrases not used yet. */
+  private practice = new Map<string, string[]>();
 
   constructor(opts: {
     guild: Guild;
@@ -391,20 +394,67 @@ export class TutorSession {
       this.scenarioLines.push(text);
       this.scenarioSpeakers.add(userId);
     }
+    const usedNewWords = this.checkPracticeWords(userId, text);
     this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
     this.history = this.history.slice(-MAX_HISTORY_TURNS);
 
-    const memory = peopleBlock([...this.participants.values()]);
+    const memory = peopleBlock([...this.participants.values()]) + this.practiceMemory();
     const { reply, corrections } = await chat(this.history, this.mode, memory, this.scenario);
     if (!reply || this.stopping) return;
     this.history.push({ role: "assistant", content: reply });
     store.addMessage(this.sessionId, null, reply);
     store.addCorrections(this.sessionId, userId, corrections);
 
-    await this.post(`🤖 **Tutor:** ${reply}`, corrections, person.name);
+    const praise = usedNewWords.length
+      ? `\n🎯 _${person.name} used a new word: ${usedNewWords.map((w) => `**${w}**`).join(", ")}!_`
+      : "";
+    await this.post(`🤖 **Tutor:** ${reply}${praise}`, corrections, person.name);
     // Collect notebook words in the background (posted when ready; never delays the conversation).
     void this.collectVocab(person, text);
     await this.say(reply);
+  }
+
+  // ---- learning new words (/learn) ------------------------------------------------
+
+  /**
+   * Teach new words out loud and keep them in the conversation until the
+   * learner has used each one.
+   */
+  async startLearning(userId: string, topic: string, words: VocabItem[]): Promise<void> {
+    const person = await this.participant(userId);
+    const current = this.practice.get(userId) ?? [];
+    this.practice.set(userId, [...current, ...words.map((w) => w.phrase)]);
+    return this.enqueue(async () => {
+      const list = words.map((w) => w.phrase);
+      const spokenList =
+        list.length > 1 ? `${list.slice(0, -1).join(", ")}, and ${list[list.length - 1]}` : list[0];
+      const first = words[0];
+      const line =
+        `${person.name}, here are ${words.length} new words about ${topic}: ${spokenList}. ` +
+        `Let's start with "${first.phrase}". It means ${first.meaning_en}. ` +
+        (first.example ? `For example: ${first.example} ` : "") +
+        `Can you make your own sentence with "${first.phrase}"?`;
+      this.remember(null, line);
+      await this.say(line);
+    });
+  }
+
+  /** New words this person just used (and stop practising them). */
+  private checkPracticeWords(userId: string, text: string): string[] {
+    const words = this.practice.get(userId);
+    if (!words?.length) return [];
+    const used = words.filter((w) => saidTarget(text, w));
+    if (used.length) this.practice.set(userId, words.filter((w) => !used.includes(w)));
+    return used;
+  }
+
+  private practiceMemory(): string {
+    return practiceBlock(
+      [...this.practice.entries()].map(([id, words]) => ({
+        name: this.participants.get(id)?.name ?? "Learner",
+        words,
+      })),
+    );
   }
 
   private async collectVocab(person: Participant, text: string) {
