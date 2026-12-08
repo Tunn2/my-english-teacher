@@ -1,4 +1,6 @@
-export type ExerciseKind = "quiz" | "drill";
+import type { HeardWord } from "../ai/local-audio.ts";
+
+export type ExerciseKind = "quiz" | "drill" | "shadow";
 
 /** One answered item, for the result card. */
 export type ExerciseResult = { label: string; correct: boolean; note?: string };
@@ -15,7 +17,7 @@ export type ExerciseReply = {
 };
 
 /**
- * A spoken exercise for one person (quiz, mistake drill). While it
+ * A spoken exercise for one person (quiz, mistake drill, shadowing). While it
  * runs, the session only listens to that person and routes answers here.
  */
 export interface Exercise {
@@ -34,8 +36,8 @@ export interface Exercise {
   question(): string;
   /** The current question, for the chat. */
   questionText(): string;
-  /** Handle one spoken answer. */
-  answer(text: string): Promise<ExerciseReply>;
+  /** Handle one spoken answer. `words` carries Whisper's per-word confidence when available. */
+  answer(text: string, words?: HeardWord[]): Promise<ExerciseReply>;
   /** Spoken closing line. */
   finalLine(): string;
 }

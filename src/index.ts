@@ -12,6 +12,7 @@ import {
   learn,
   levelTest,
   mistakes,
+  shadow,
   roadmap,
   leave,
   mode,
@@ -39,6 +40,7 @@ commands.set(learn.data.name, learn);
 commands.set(levelTest.data.name, levelTest);
 commands.set(roadmap.data.name, roadmap);
 commands.set(mistakes.data.name, mistakes);
+commands.set(shadow.data.name, shadow);
 
 const client = new Client({
   intents: [

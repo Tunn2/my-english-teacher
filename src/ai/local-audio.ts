@@ -100,18 +100,30 @@ function wavHeader(dataLength: number, sampleRate: number, channels: number) {
   return header;
 }
 
+/** A heard word and how sure Whisper was about it (0–1). */
+export type HeardWord = { word: string; p: number };
+export type Heard = { text: string; words: HeardWord[] };
+
 /**
  * Transcribe 48 kHz stereo PCM from Discord with whisper.cpp.
  * `context` (e.g. the tutor's last question) helps Whisper guess short phrases.
  */
 export async function transcribeLocal(pcm48kStereo: Buffer, context = ""): Promise<string> {
+  return (await transcribeLocalWords(pcm48kStereo, context, false)).text;
+}
+
+/**
+ * Like transcribeLocal, but with `withWords` also returns each word with
+ * Whisper's confidence (used to score pronunciation).
+ */
+export async function transcribeLocalWords(pcm48kStereo: Buffer, context = "", withWords = true): Promise<Heard> {
   const mono = toWhisperPcm(pcm48kStereo);
   const wav = Buffer.concat([wavHeader(mono.length, 16000, 1), mono]);
   if (process.env.DEBUG_AUDIO === "1") await saveDebugAudio(wav);
 
   // 1) Cheap loudness check: skip clips that are basically background noise.
   const loudMs = voicedMs(mono);
-  if (loudMs < 250) return "";
+  if (loudMs < 250) return { text: "", words: [] };
 
   return withTempDir(async (dir) => {
     const wavPath = join(dir, "speech.wav");
@@ -129,7 +141,9 @@ export async function transcribeLocal(pcm48kStereo: Buffer, context = ""): Promi
     // Last ~200 chars of context, phrased as a conversation so Whisper keeps
     // the learner's own wording (including mistakes) rather than "fixing" it.
     if (context) args.push("--prompt", `Tutor: ${context.slice(-200)}\nLearner:`);
+    if (withWords) args.push("-ojf", "-of", join(dir, "out"));
     const { stdout } = await run(WHISPER_BIN, args);
+    const words = withWords ? parseWords(await readFile(join(dir, "out.json"), "utf8")) : [];
     const text = collapseRepeats(
       stdout
         .replace(/\[(BLANK_AUDIO|MUSIC|NOISE|SILENCE)\]|\((.*?)\)/gi, "")
@@ -139,10 +153,34 @@ export async function transcribeLocal(pcm48kStereo: Buffer, context = ""): Promi
     // 3) Drop classic hallucinations unless the clip clearly had speech in it.
     if (loudMs < 900 && HALLUCINATIONS.some((re) => re.test(text))) {
       console.log(`Ignored likely Whisper hallucination: "${text}" (${loudMs} ms of sound)`);
-      return "";
+      return { text: "", words: [] };
     }
-    return text;
+    return { text, words };
   });
+}
+
+/** Join Whisper's sub-word tokens into words; a word's confidence is its weakest token. */
+function parseWords(json: string): HeardWord[] {
+  const words: HeardWord[] = [];
+  try {
+    for (const seg of JSON.parse(json).transcription ?? []) {
+      for (const t of seg.tokens ?? []) {
+        const text: string = t.text ?? "";
+        if (/^\[_.*\]$/.test(text)) continue; // [_BEG_], [_TT_123]
+        const clean = text.replace(/[^A-Za-z']/g, "");
+        if (/^\s/.test(text) || words.length === 0) {
+          if (clean) words.push({ word: clean, p: Number(t.p) || 0 });
+        } else if (clean) {
+          const last = words[words.length - 1];
+          last.word += clean;
+          last.p = Math.min(last.p, Number(t.p) || 0);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("Couldn't read Whisper word timings:", err);
+  }
+  return words;
 }
 
 /** With DEBUG_AUDIO=1, keep what Whisper heard in data/debug-audio/ for checking. */

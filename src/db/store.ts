@@ -98,6 +98,15 @@ function open(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS roadmap_by_user ON roadmap_steps(user_id, week, position);
 
+    -- Words that weren't clear in /shadow (pronunciation practice).
+    CREATE TABLE IF NOT EXISTS pronunciation (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id     TEXT NOT NULL,
+      word        TEXT NOT NULL,
+      heard       TEXT NOT NULL DEFAULT '',   -- what Whisper heard instead ('' = missing or unclear)
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS pronunciation_by_user ON pronunciation(user_id);
   `);
   // Older databases: add mistake-drill counters to corrections.
   const cols = (db.prepare("PRAGMA table_info(corrections)").all() as any[]).map((c) => c.name);
@@ -147,6 +156,7 @@ export function forgetUser(id: string): boolean {
     d.prepare("DELETE FROM vocab WHERE user_id = ?").run(id);
     d.prepare("DELETE FROM assessments WHERE user_id = ?").run(id);
     d.prepare("DELETE FROM roadmap_steps WHERE user_id = ?").run(id);
+    d.prepare("DELETE FROM pronunciation WHERE user_id = ?").run(id);
     const existed = d.prepare("DELETE FROM users WHERE id = ?").run(id).changes > 0;
     d.exec("COMMIT");
     return existed;
@@ -499,3 +509,21 @@ export function fixedMistakes(userId: string): number {
   return Number(row?.n ?? 0);
 }
 
+// ---- pronunciation (/shadow) --------------------------------------------------
+
+export function addProblemWords(userId: string, list: { word: string; heard: string }[]): void {
+  const stmt = open().prepare("INSERT INTO pronunciation (user_id, word, heard) VALUES (?, ?, ?)");
+  for (const w of list) stmt.run(userId, w.word.toLowerCase(), w.heard.toLowerCase());
+}
+
+/** Words most often unclear in shadowing (recent months weigh the same). */
+export function topProblemWords(userId: string, limit = 5): { word: string; times: number }[] {
+  return (
+    open()
+      .prepare(
+        `SELECT word, COUNT(*) AS times FROM pronunciation WHERE user_id = ?
+          GROUP BY word ORDER BY times DESC, MAX(id) DESC LIMIT ?`,
+      )
+      .all(userId, limit) as any[]
+  ).map((r) => ({ word: r.word, times: Number(r.times) }));
+}

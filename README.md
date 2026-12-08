@@ -63,6 +63,11 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   say that correctly?) or answer a question using the right form. Mistakes you
   made several times come first, and a mistake you fix twice won't be asked
   again.
+- **Pronunciation practice.** `/shadow [topic]`: the tutor says a sentence a
+  little slowly, you repeat it, and it checks word by word what it understood
+  (for example *think* heard as "sink"). Unclear words get a short tip and one
+  retry, and they come back in later sentences. Sentences focus on sounds that
+  are hard for speakers of your language (`NATIVE_LANGUAGE`).
 - **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
   per 10 sentences, and recent corrections.
 - **Per-person summary** when the session ends.
@@ -89,6 +94,7 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/vocab [user]` | Show your vocabulary notebook (or a friend's) |
 | `/quiz [questions]` | Spoken quiz on your notebook words (default 5 questions) |
 | `/mistakes [exercises]` | Spoken drill made from your own past mistakes (default 5) |
+| `/shadow [topic]` | Pronunciation practice: repeat 5 sentences and see which words were unclear |
 | `/leave` | End the session and post a summary for each person |
 | `/progress [user]` | Show your progress (or a friend's) |
 | `/forget-me` | Delete everything saved about you |
@@ -100,7 +106,7 @@ You can also just **say** these while talking:
 | "Say that again", "Sorry?", "Pardon?", "Repeat please" | The tutor repeats its last answer |
 | "Slower please", "Too fast", "Slow down" | It repeats the answer slower and stays slower for the session |
 | "Normal speed", "Faster please" | Back to normal speed |
-| "Stop the quiz" / "Stop the test" / "Stop the drill" | Ends a running quiz, level test or drill early (a level test with 3+ answers is still assessed) |
+| "Stop the quiz" / "Stop the test" / "Stop the drill" / "Stop the practice" | Ends a running quiz, level test, drill or shadowing early (a level test with 3+ answers is still assessed) |
 
 The session also ends by itself when everyone leaves the voice channel.
 
@@ -213,15 +219,16 @@ src/
 │   ├── exercise.ts           Shared shape of one-person spoken exercises
 │   ├── quiz.ts               One spoken vocabulary quiz
 │   ├── drill.ts              Mistake drill (/mistakes)
+│   ├── shadow.ts             Pronunciation practice (/shadow)
 │   ├── placement.ts          Level-test questions (A1 → C1, incl. listening)
 │   ├── roadmap.ts            Level and roadmap cards, "next step" text
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz and drill grading, phrases, memory notes, summaries
+│   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz and drill grading, shadowing scores, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
-└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps, drill results
+└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps, drill results, pronunciation
 build.ts                      Registers slash commands with Discord
 ```
 
@@ -230,9 +237,13 @@ build.ts                      Registers slash commands with Discord
 - **Take turns.** The bot handles one speaker at a time. While it's *thinking*,
   new speech is ignored. While it's *talking*, you can interrupt it, but about
   0.4 s of real speech is needed, so coughs and "mm-hmm" don't stop it.
-- **During a quiz, drill or level test, only that person is listened to.** In the
+- **During a quiz, drill, shadowing or level test, only that person is listened to.** In the
   test, you can pause for up to 2 s to think before the bot treats your answer
   as finished.
+- **Shadowing checks whether speech recognition understood you,** not your
+  accent in detail. Whisper is good at guessing, so it may accept a word that a
+  person would find unclear. A low score is a useful signal; a high score means
+  you were clear enough to be understood.
 - **The level is an estimate by a local AI model,** useful for planning but not
   an official exam result. Retake `/level-test` after finishing your roadmap to
   see your progress (the result shows "was A2" and so on).

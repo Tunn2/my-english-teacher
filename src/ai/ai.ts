@@ -7,6 +7,7 @@ import {
   ASSESS_PROMPT,
   DRILL_GRADE_PROMPT,
   DRILL_PROMPT,
+  shadowPrompt,
   learnPrompt,
   roadmapPrompt,
   phrasesPrompt,
@@ -18,7 +19,7 @@ import {
 import { SCENARIOS, type Scenario } from "./scenarios.ts";
 import type { Assessment, DrillCandidate, NewWeek, StepKind } from "../db/store.ts";
 import type { PlacementAnswer } from "../voice/placement.ts";
-import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
+import { loadKokoro, speakKokoro, speakLocal, transcribeLocal, transcribeLocalWords, type Heard } from "./local-audio.ts";
 import { pcmToWav } from "../voice/audio.ts";
 
 /** "local" = whisper.cpp + macOS `say` (default), "openai" = OpenAI audio API. */
@@ -71,6 +72,12 @@ export async function transcribe(pcm: Buffer, context = ""): Promise<string> {
     language: "en",
   });
   return result.text.trim();
+}
+
+/** Transcribe with per-word confidence (local Whisper only; the OpenAI provider gives plain text). */
+export async function transcribeWords(pcm: Buffer): Promise<Heard> {
+  if (!useOpenAIAudio()) return transcribeLocalWords(pcm, "");
+  return { text: await transcribe(pcm), words: [] };
 }
 
 /**
@@ -504,3 +511,108 @@ export async function gradeDrill(drill: Drill, answer: string): Promise<{ correc
   };
 }
 
+// ---- pronunciation (shadowing) ---------------------------------------------------
+
+export type ShadowSentence = { text: string; focus: string[] };
+
+export async function shadowSentences(level: string, topic: string, problemWords: string[]): Promise<ShadowSentence[]> {
+  const { json } = await chatJson(
+    [
+      { role: "system", content: shadowPrompt(level, topic, problemWords) },
+      { role: "user", content: `Topic: ${topic || "everyday life"}` },
+    ],
+    0.6,
+  );
+  if (!Array.isArray(json?.sentences)) return [];
+  return json.sentences
+    .map((x: any) => ({
+      text: str(x?.text).replace(/["“”]/g, ""),
+      focus: Array.isArray(x?.focus) ? x.focus.map(str).filter(Boolean).slice(0, 3) : [],
+    }))
+    .filter((x: ShadowSentence) => words(x.text).length >= 3 && x.text.length <= 120)
+    .slice(0, 5);
+}
+
+const CONTRACTIONS: Record<string, string> = {
+  "i'm": "i am", "you're": "you are", "we're": "we are", "they're": "they are", "he's": "he is",
+  "she's": "she is", "it's": "it is", "that's": "that is", "there's": "there is", "what's": "what is",
+  "i've": "i have", "you've": "you have", "we've": "we have", "they've": "they have",
+  "i'll": "i will", "you'll": "you will", "we'll": "we will", "they'll": "they will", "it'll": "it will",
+  "i'd": "i would", "you'd": "you would", "don't": "do not", "doesn't": "does not", "didn't": "did not",
+  "can't": "can not", "cannot": "can not", "won't": "will not", "isn't": "is not", "aren't": "are not",
+  "wasn't": "was not", "weren't": "were not", "haven't": "have not", "hasn't": "has not",
+  "couldn't": "could not", "shouldn't": "should not", "wouldn't": "would not", "let's": "let us",
+};
+
+/** Lower-case words with contractions expanded, so "I'm" and "I am" match. */
+const expanded = (t: string) =>
+  words(t.replace(/[’‘]/g, "'")).flatMap((w) => (CONTRACTIONS[w] ?? w).split(" "));
+
+export type WordCheck = { word: string; status: "ok" | "unclear" | "heard-as" | "missing"; heard?: string };
+
+/** Below this Whisper confidence, a correctly recognised word still counts as unclear. */
+const CLEAR_P = 0.5;
+
+/**
+ * Compare the sentence the learner should say with what Whisper heard,
+ * word by word (edit-distance alignment). No language model involved.
+ */
+export function alignWords(target: string, heard: string, heardWords: { word: string; p: number }[] = []): { checks: WordCheck[]; score: number } {
+  const t = expanded(target);
+  const h = expanded(heard);
+  // Confidence per heard word, in order (contractions share their token's value).
+  const conf: number[] = [];
+  for (const hw of heardWords) for (const _ of expanded(hw.word)) conf.push(hw.p);
+  const useConf = conf.length === h.length;
+
+  // dp[i][j] = cost of aligning t[0..i) with h[0..j)
+  const dp = Array.from({ length: t.length + 1 }, (_, i) => Array.from({ length: h.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= t.length; i++)
+    for (let j = 1; j <= h.length; j++)
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (t[i - 1] === h[j - 1] ? 0 : 1));
+
+  const checks: WordCheck[] = [];
+  let i = t.length;
+  let j = h.length;
+  while (i > 0) {
+    if (j > 0 && dp[i][j] === dp[i - 1][j - 1] + (t[i - 1] === h[j - 1] ? 0 : 1)) {
+      const same = t[i - 1] === h[j - 1];
+      const clear = !useConf || conf[j - 1] >= CLEAR_P;
+      checks.push(
+        same
+          ? { word: t[i - 1], status: clear ? "ok" : "unclear" }
+          : { word: t[i - 1], status: "heard-as", heard: h[j - 1] },
+      );
+      i--;
+      j--;
+    } else if (j > 0 && dp[i][j] === dp[i][j - 1] + 1) {
+      j--; // an extra word they said: ignore
+    } else {
+      checks.push({ word: t[i - 1], status: "missing" });
+      i--;
+    }
+  }
+  checks.reverse();
+  const ok = checks.filter((c) => c.status === "ok").length;
+  return { checks, score: t.length ? ok / t.length : 0 };
+}
+
+/**
+ * A short, reliable tip for the hardest sound in a word (fixed rules, so the
+ * advice is always correct; the language model's own tips were sometimes wrong).
+ */
+export function soundTip(word: string): string {
+  const w = word.toLowerCase();
+  if (/th/.test(w)) return `For "th" in ${w}, put the tip of your tongue lightly between your teeth and blow air.`;
+  if (/^(str|spr|scr|spl|squ)/.test(w)) return `Start ${w} with all three sounds: s, then t or p, then r or l. Don't add a vowel before it.`;
+  if (/^(pl|pr|bl|br|cl|cr|fl|fr|gl|gr|tr|dr|sl|sm|sn|sp|st|sw|sk)/.test(w)) return `Say the first two sounds of ${w} together, with no vowel between them.`;
+  if (/(ts|ks|ps|ds|st|sk|ct|pt|nd|nt|ld|lt)$/.test(w)) return `Say both sounds at the end of ${w} clearly. Don't drop the last one.`;
+  if (/(s|z|x)$/.test(w) || /(es|ed)$/.test(w)) return `Finish ${w} clearly: make the last sound so I can hear it.`;
+  if (/(t|d|k|p|g|b)$/.test(w)) return `Don't swallow the last sound of ${w}. Close it with a small, clear stop.`;
+  if (/sh/.test(w)) return `For "sh" in ${w}, round your lips and push air out, like telling someone to be quiet.`;
+  if (/r/.test(w) && /l/.test(w)) return `In ${w}, for "r" the tongue doesn't touch the top of your mouth; for "l" it does.`;
+  if (/r/.test(w)) return `For "r" in ${w}, curl your tongue back a little and don't let it touch the top of your mouth.`;
+  if (/l/.test(w)) return `For "l" in ${w}, touch the top of your mouth just behind your teeth with your tongue.`;
+  if (/v/.test(w)) return `For "v" in ${w}, touch your top teeth to your bottom lip and use your voice.`;
+  return `Say ${w} slowly first, then at normal speed.`;
+}

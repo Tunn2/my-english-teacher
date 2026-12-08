@@ -13,12 +13,14 @@ import {
   buildRoadmap,
   chat,
   makeDrills,
+  shadowSentences,
   extractVocab,
   saidTarget,
   scenarioPhrases,
   speak,
   summarize,
   transcribe,
+  transcribeWords,
   updateProfile,
   warmUp,
   type Correction,
@@ -33,6 +35,8 @@ import { matchVoiceCommand } from "./commands.ts";
 import { QuizRun } from "./quiz.ts";
 import type { Exercise } from "./exercise.ts";
 import { DrillRun } from "./drill.ts";
+import { ShadowRun } from "./shadow.ts";
+import type { HeardWord } from "../ai/local-audio.ts";
 import { PlacementTest } from "./placement.ts";
 import { assessmentEmbed, roadmapEmbed, stepAction, stepLine } from "./roadmap.ts";
 
@@ -40,6 +44,8 @@ const MIN_UTTERANCE_SECONDS = 0.6;
 const SILENCE_END_MS = 1000;
 /** Longer pause allowed during the level test, so thinking pauses don't cut answers off. */
 const TEST_SILENCE_END_MS = 2000;
+/** Voice speed for the sentences in /shadow. */
+const SHADOW_SPEED = 0.85;
 /** Sentences someone must say in a session to complete a "talk" roadmap step. */
 const TALK_STEP_SENTENCES = 6;
 const MAX_HISTORY_TURNS = 30;
@@ -90,7 +96,7 @@ export class TutorSession {
   private scenarioLines: string[] = [];
   /** Who spoke during the current role-play (they get its useful phrases in their notebook). */
   private scenarioSpeakers = new Set<string>();
-  /** A running quiz or mistake drill (one person at a time). */
+  /** A running quiz, mistake drill or shadowing exercise (one person at a time). */
   private exercise: Exercise | null = null;
   /** Words from /learn that each person is practising: userId → phrases not used yet. */
   private practice = new Map<string, string[]>();
@@ -262,6 +268,23 @@ export class TutorSession {
     return { ok: true, message: `🔁 Starting a ${drills.length}-exercise mistake drill for ${person.name}. Listen!` };
   }
 
+  /** Pronunciation practice: repeat after me (/shadow). */
+  async startShadow(userId: string, topic: string): Promise<{ ok: boolean; message: string }> {
+    const busy = this.exerciseBlocker();
+    if (busy) return { ok: false, message: busy };
+    const person = await this.participant(userId);
+    const level = store.latestAssessment(userId)?.level ?? "";
+    const problems = store.topProblemWords(userId, 8).map((w) => w.word);
+    const sentences = await shadowSentences(level, topic, problems);
+    if (sentences.length === 0) return { ok: false, message: "Sorry, I couldn't prepare sentences this time. Please try again." };
+    if (this.exerciseBlocker()) return { ok: false, message: this.exerciseBlocker()! };
+    this.startExercise(
+      new ShadowRun(userId, person.name, sentences),
+      `Let's practise pronunciation, ${person.name}. Listen, then repeat as clearly as you can.`,
+    );
+    return { ok: true, message: `🎙 Starting shadowing for ${person.name}${topic ? ` (${topic})` : ""}. Listen and repeat!` };
+  }
+
   /** Why a new exercise can't start right now (or null if it can). */
   exerciseBlocker(): string | null {
     if (this.exercise) return `${this.exercise.title} is already running for ${this.exercise.userName}. Try again after it.`;
@@ -280,8 +303,8 @@ export class TutorSession {
     });
   }
 
-  private async handleExerciseAnswer(ex: Exercise, text: string) {
-    const reply = await ex.answer(text);
+  private async handleExerciseAnswer(ex: Exercise, text: string, words?: HeardWord[]) {
+    const reply = await ex.answer(text, words);
     if (this.exercise !== ex) return; // stopped meanwhile
     const post = reply.post ?? `${reply.correct ? "✅" : "❌"} ${reply.feedback}`;
     const next = ex.done || reply.retry ? "" : `\n**Q${ex.results.length + 1}:** ${ex.questionText()}`;
@@ -577,7 +600,12 @@ export class TutorSession {
   }
 
   private async handleUtterance(userId: string, pcm: Buffer) {
-    const text = await transcribe(pcm, this.lastSpoken);
+    // Shadowing scores pronunciation: no context hint (it would make Whisper "hear"
+    // the target sentence), and keep per-word confidence.
+    const shadowing = this.exercise?.kind === "shadow" && this.exercise.userId === userId;
+    const { text, words } = shadowing
+      ? await transcribeWords(pcm)
+      : { text: await transcribe(pcm, this.lastSpoken), words: undefined };
     if (!text) return;
     const person = await this.participant(userId);
     await this.post(`🗣 **${person.name}:** ${text}`, [], "", userId);
@@ -606,7 +634,7 @@ export class TutorSession {
 
     // 2) Level-test and quiz answers.
     if (this.placement && this.placement.userId === userId) return this.handlePlacementAnswer(this.placement, text);
-    if (this.exercise && this.exercise.userId === userId) return this.handleExerciseAnswer(this.exercise, text);
+    if (this.exercise && this.exercise.userId === userId) return this.handleExerciseAnswer(this.exercise, text, words);
 
     // 3) Normal conversation (or role-play).
     if (this.scenario) {
@@ -698,7 +726,9 @@ export class TutorSession {
   private async say(text: string, rememberForRepeat = true) {
     if (this.stopping) return;
     if (rememberForRepeat) this.lastSpoken = text;
-    const { stream, type } = await speak(text, this.mode, this.speedFactor);
+    // Shadowing: model sentences a little slower so they're easy to copy.
+    const speed = this.exercise?.kind === "shadow" ? Math.min(this.speedFactor, SHADOW_SPEED) : this.speedFactor;
+    const { stream, type } = await speak(text, this.mode, speed);
     const resource = createAudioResource(stream, { inputType: type });
     this.phase = "speaking";
     this.player.play(resource);

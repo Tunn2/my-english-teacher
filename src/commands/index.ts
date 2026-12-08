@@ -12,3 +12,4 @@ export { default as learn } from "./learn.ts";
 export { default as levelTest } from "./level-test.ts";
 export { default as roadmap } from "./roadmap.ts";
 export { default as mistakes } from "./mistakes.ts";
+export { default as shadow } from "./shadow.ts";

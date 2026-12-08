@@ -184,3 +184,17 @@ Correct = the answer uses the corrected form properly (other small mistakes are 
 Respond with JSON: {"correct": boolean, "feedback": string}
 "feedback" is ONE short spoken sentence (max ~20 words), friendly. If wrong, say the correct sentence. No markdown.`;
 
+/** Sentences for pronunciation practice (shadowing). Returns JSON. */
+export const shadowPrompt = (level: string, topic: string, problemWords: string[]) => `You are an English pronunciation coach for a learner whose native language is ${nativeLanguage()}.
+Write 5 natural sentences for them to repeat out loud (shadowing).
+- Level: ${level || "around A2-B1"}. Sentences get a little longer: from about 5 words to about 12 words.
+- Topic: ${topic || "everyday life"}.
+- Include many sounds that are hard for ${nativeLanguage()} speakers${
+  nativeLanguage().toLowerCase() === "vietnamese"
+    ? ' (th as in "think" and "this", final consonants like -s, -t, -d, -ks, -ts, r vs l, sh vs s, consonant clusters like "str", "pl", "cl")'
+    : ""
+}.
+${problemWords.length ? `- Reuse some words this learner found hard before: ${problemWords.join(", ")}.` : ""}
+- Plain, everyday English. No names that are hard to recognise, no numbers written as digits.
+"focus" = the 1-3 hardest words in the sentence.
+Respond with JSON: {"sentences": [{"text": string, "focus": string[]}]}`;

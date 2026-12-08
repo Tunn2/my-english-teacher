@@ -21,7 +21,7 @@ const PATTERNS: [VoiceCommand, RegExp[]][] = [
   [
     "stop-quiz",
     [
-      re(String.raw`(?:stop|end|finish|quit|cancel)(?: the| this)? (?:quiz|test|level test|drill|practice|exercise)`),
+      re(String.raw`(?:stop|end|finish|quit|cancel)(?: the| this)? (?:quiz|test|level test|drill|practice|exercise|shadowing)`),
       re(String.raw`no more (?:quiz(?:zes)?|questions|exercises?)`),
     ],
   ],

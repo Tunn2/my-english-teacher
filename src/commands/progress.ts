@@ -4,7 +4,7 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import { replyFlags } from "../voice/session.ts";
-import { fixedMistakes, getProgress, getUser } from "../db/store.ts";
+import { fixedMistakes, getProgress, getUser, topProblemWords } from "../db/store.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("progress")
@@ -63,6 +63,13 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   const fixed = fixedMistakes(target.id);
   if (fixed > 0) {
     embed.addFields({ name: "🔁 Mistakes fixed in drills", value: `${fixed} (practise more with /mistakes)`, inline: true });
+  }
+  const hard = topProblemWords(target.id);
+  if (hard.length > 0) {
+    embed.addFields({
+      name: "🎙 Words to practise saying",
+      value: hard.map((w) => `**${w.word}** ×${w.times}`).join(" · ") + "\n_Practise them with /shadow_",
+    });
   }
 
   await interaction.reply({ embeds: [embed], flags: replyFlags(interaction.guildId) });
