@@ -4,9 +4,11 @@ import { StreamType } from "@discordjs/voice";
 import {
   type Mode,
   PROFILE_PROMPT,
+  phrasesPrompt,
   SUMMARY_PROMPT,
   systemPrompt,
 } from "./prompts.ts";
+import type { Scenario } from "./scenarios.ts";
 import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
 import { pcmToWav } from "../voice/audio.ts";
 
@@ -42,6 +44,12 @@ const openai = () => {
 };
 
 export type Correction = { said: string; better: string; why: string };
+export type VocabItem = {
+  phrase: string;
+  meaning_en: string;
+  meaning_native: string;
+  example: string;
+};
 export type TutorReply = { reply: string; corrections: Correction[] };
 export type Turn = { role: "user" | "assistant"; content: string };
 
@@ -83,14 +91,16 @@ const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /**
  * `memory` is extra system-prompt text, e.g. what we remember about the people present.
+ * `scenario` turns on role-play.
  */
 export async function chat(
   history: Turn[],
   mode: Mode,
   memory = "",
+  scenario: Scenario | null = null,
 ): Promise<TutorReply> {
   const { raw, json } = await chatJson([
-    { role: "system", content: systemPrompt(mode) + memory },
+    { role: "system", content: systemPrompt(mode, scenario) + memory },
     ...history,
   ]);
   if (!json) return { reply: raw, corrections: [] };
@@ -102,6 +112,47 @@ export async function chat(
         )
       : [],
   };
+}
+
+export type Phrase = VocabItem;
+
+/** Remove blanks the model sometimes adds: "It's been [time period]" → "It's been", "I've been feeling..." → "I've been feeling". */
+const cleanPhrase = (p: string) =>
+  p
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, " ")
+    .replace(/\.{2,}|…/g, " ")
+    .replace(/\s+([?!.,])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const toVocabItems = (list: unknown, max: number): VocabItem[] =>
+  Array.isArray(list)
+    ? list
+        .map((v: any) => ({
+          phrase: cleanPhrase(str(v?.phrase)),
+          meaning_en: str(v?.meaning_en),
+          meaning_native: str(v?.meaning_native),
+          example: str(v?.example),
+        }))
+        .filter((v) => v.phrase && v.meaning_en && v.phrase.length <= 60)
+        .slice(0, max)
+    : [];
+
+/** Useful phrases for a role-play situation, tailored to what the learner said. */
+export async function scenarioPhrases(scenario: Scenario, learnerLines: string[]): Promise<Phrase[]> {
+  const { json } = await chatJson(
+    [
+      { role: "system", content: phrasesPrompt(scenario) },
+      {
+        role: "user",
+        content: learnerLines.length
+          ? learnerLines.map((l) => `- ${l}`).join("\n")
+          : "(the learner didn't say much)",
+      },
+    ],
+    0.3,
+  );
+  return toVocabItems(json?.phrases, 8);
 }
 
 const words = (t: string) =>

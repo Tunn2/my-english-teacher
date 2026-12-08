@@ -1,4 +1,9 @@
+import type { Scenario } from "./scenarios.ts";
+
 export type Mode = "friend" | "teacher";
+
+/** Language used to translate useful phrases. */
+export const nativeLanguage = () => process.env.NATIVE_LANGUAGE ?? "Vietnamese";
 
 export const MODES: Mode[] = ["friend", "teacher"];
 
@@ -31,7 +36,29 @@ List EVERY issue in the learner's last message in "corrections": grammar, vocabu
 In "reply", first briefly say the most important correction out loud (e.g. "Small fix: we say 'I went', not 'I go', for the past."), then continue the conversation with a question.
 If the message had no mistakes, praise something specific and maybe suggest a more advanced way to say it.`;
 
-export const systemPrompt = (mode: Mode) => (mode === "teacher" ? TEACHER : FRIEND);
+const roleplayBlock = (mode: Mode, sc: Scenario) => `
+
+ROLE-PLAY IS ACTIVE: you are ${sc.role}. Setting: ${sc.setting}.
+The learner's goal: ${sc.goal}.
+- Stay in character and keep the scene moving realistically (ask what this character would ask, react naturally, add small realistic details).
+- Your "reply" is what the character says out loud. Still 1–3 sentences, still end with a question or prompt.
+- Still fill in "corrections" as usual (they are shown in text, not spoken).
+${
+  mode === "teacher"
+    ? "- If the learner made an important mistake, you may step out of character very briefly at the START (\"Quick tip: we say ... \"), then continue in character."
+    : "- Do NOT step out of character to correct mistakes; just model the correct form naturally in your reply."
+}`;
+
+export const systemPrompt = (mode: Mode, scenario: Scenario | null = null) =>
+  (mode === "teacher" ? TEACHER : FRIEND) +
+  (scenario ? roleplayBlock(mode, scenario) : "");
+
+/** Ask for useful phrases at the end of a role-play. Returns JSON. */
+export const phrasesPrompt = (sc: Scenario) => `You are an English teacher. The learner just practised this role-play: "${sc.name}" (the tutor played ${sc.role}; learner's goal: ${sc.goal}).
+Below is what the learner said. Give 6 useful, natural English phrases for this situation. Prefer phrases that would have helped them say what they tried to say, plus common phrases they didn't use.
+Each phrase must be a SHORT, COMPLETE chunk of 2 to 7 words that the learner can memorise and say as it is (e.g. "I'll pay by card", "Could I get a refund?", "It comes and goes"), not a long sentence. NO blanks or placeholders: never use "[...]", "...", "X" or "something" as a gap; fill it with a real example instead ("It's been three days", not "It's been [time period]").
+Respond with JSON: {"phrases": [{"phrase": string, "meaning_en": string, "meaning_native": string, "example": string}]}
+"meaning_en": short simple English explanation of what it means or when to use it. "meaning_native": the meaning in ${nativeLanguage()}. "example": one short natural sentence using it.`;
 
 export const greeting = (mode: Mode) =>
   mode === "teacher"

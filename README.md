@@ -33,6 +33,10 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   listens, like a real conversation. Say **"say that again"** to hear the last
   answer again, or **"slower please"** to make the tutor speak slower for the
   rest of the session ("normal speed" switches back).
+- **Role-play scenarios.** `/scenario` starts a situation where the tutor plays
+  a character: job interview, café, doctor, hotel, small talk, returning an
+  item, asking for directions, or booking a table. When it ends you get a list
+  of useful phrases, with translations.
 - **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
   per 10 sentences, and recent corrections.
 - **Per-person summary** when the session ends.
@@ -47,8 +51,9 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 
 | Command | What it does |
 |---|---|
-| `/join-channel [channel] [mode]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`) |
+| `/join-channel [channel] [mode] [scenario]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play |
 | `/mode friend\|teacher` | Switch persona mid-session |
+| `/scenario <situation>\|off` | Start a role-play, or end it and get useful phrases |
 | `/leave` | End the session and post a summary for each person |
 | `/progress [user]` | Show your progress (or a friend's) |
 | `/forget-me` | Delete everything saved about you |
@@ -154,6 +159,8 @@ Everything is optional except the Discord settings. Set these in `.env`.
 | `WHISPER_VAD_MODEL` | `models/ggml-silero-v5.1.2.bin` | Voice activity detection model |
 | `WHISPER_BIN` | `whisper-cli` | Path to the whisper.cpp binary |
 | `DEBUG_AUDIO` | off | `1` saves what the bot heard to `data/debug-audio/`. This records everyone's voice, so use it only for troubleshooting. |
+| **Learning** | | |
+| `NATIVE_LANGUAGE` | `Vietnamese` | Language for useful-phrase translations |
 | **Other** | | |
 | `TUTOR_DB` | `data/tutor.db` | Where conversations and progress are stored |
 | `AUDIO_PROVIDER` | `local` | `openai` uses OpenAI's cloud speech instead (needs `OPENAI_API_KEY`, plus optional `OPENAI_STT_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`) |
@@ -165,11 +172,12 @@ src/
 ├── index.ts                  Discord client, command routing, auto-end when the channel empties
 ├── commands/                 Slash commands (join-channel, mode, leave, progress, forget-me)
 ├── voice/
-│   ├── session.ts            One tutoring session: turn queue, barge-in, saving, summaries
+│   ├── session.ts            One tutoring session: turn queue, barge-in, role-play, saving, summaries
 │   ├── commands.ts           Spoken requests ("say that again", "slower please")
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), memory notes, summaries
+│   ├── ai.ts                 Replies (LLM), role-play phrases, memory notes, summaries
+│   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
 └── db/store.ts               SQLite storage: users, sessions, messages, corrections

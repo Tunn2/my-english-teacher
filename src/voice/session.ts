@@ -10,6 +10,7 @@ import {
 import { EmbedBuilder, type Guild, type SendableChannels } from "discord.js";
 import {
   chat,
+  scenarioPhrases,
   speak,
   summarize,
   transcribe,
@@ -19,6 +20,7 @@ import {
   type Turn,
 } from "../ai/ai.ts";
 import { greeting, peopleBlock, type Mode } from "../ai/prompts.ts";
+import type { Scenario } from "../ai/scenarios.ts";
 import * as store from "../db/store.ts";
 import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
 import { matchVoiceCommand } from "./commands.ts";
@@ -60,6 +62,9 @@ export class TutorSession {
   private lastSpoken = "";
   private speedFactor = 1;
 
+  private scenario: Scenario | null = null;
+  /** What learners said during the current role-play (for the useful-phrases list). */
+  private scenarioLines: string[] = [];
 
   constructor(opts: {
     guild: Guild;
@@ -90,9 +95,14 @@ export class TutorSession {
     return this.stopping !== null;
   }
 
-  /** Greet everyone. */
-  start(): Promise<void> {
+  get currentScenario() {
+    return this.scenario;
+  }
+
+  /** Greet everyone (or open the role-play if one was chosen at join). */
+  start(scenario: Scenario | null = null): Promise<void> {
     warmUp().catch((err) => console.error("LLM warm-up failed:", err));
+    if (scenario) return this.setScenario(scenario);
     return this.enqueue(async () => {
       const text = greeting(this.mode);
       this.remember(null, text);
@@ -103,6 +113,59 @@ export class TutorSession {
 
   setMode(mode: Mode) {
     this.mode = mode;
+  }
+
+  // ---- role-play ------------------------------------------------------------
+
+  /** Start a role-play, or end the current one with `null`. */
+  setScenario(next: Scenario | null): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.scenario) await this.postScenarioPhrases();
+
+      this.scenario = next;
+      this.scenarioLines = [];
+      // A fresh scene: don't let the previous chat leak into the character.
+      this.history = [];
+
+      const line = next
+        ? next.opening
+        : "Great job, that's the end of the role-play! Let's go back to chatting. How did you feel about it?";
+      if (next) {
+        await this.post(
+          `🎭 **Role-play: ${next.emoji} ${next.name}**\nI'm ${next.role}. Your goal: ${next.goal}.\n_Use \`/scenario off\` to finish and get useful phrases._`,
+        );
+      }
+      this.remember(null, line);
+      await this.post(`🤖 **Tutor:** ${line}`);
+      await this.say(line);
+    });
+  }
+
+  private async postScenarioPhrases() {
+    const sc = this.scenario;
+    if (!sc) return;
+    try {
+      const phrases = await scenarioPhrases(sc, this.scenarioLines);
+      if (phrases.length === 0) return;
+
+      const embed = new EmbedBuilder()
+        .setTitle(`💬 Useful phrases: ${sc.emoji} ${sc.name}`)
+        .setColor(0x9b59b6)
+        .setDescription(
+          phrases
+            .map(
+              (p) =>
+                `• **${p.phrase}** — ${p.meaning_en}` +
+                (p.meaning_native ? `\n  _${p.meaning_native}_` : "") +
+                (p.example ? `\n  “${p.example}”` : ""),
+            )
+            .join("\n")
+            .slice(0, 4000),
+        );
+      await this.send({ embeds: [embed] });
+    } catch (err) {
+      console.error("Failed to make useful phrases:", err);
+    }
   }
 
   // ---- session end ------------------------------------------------------------
@@ -122,6 +185,7 @@ export class TutorSession {
     this.connection.destroy();
     sessions.delete(this.guild.id);
     store.endSession(this.sessionId);
+    if (this.scenario) await this.postScenarioPhrases();
 
     const results: PersonSummary[] = [];
     for (const person of this.participants.values()) {
@@ -239,12 +303,15 @@ export class TutorSession {
       return this.say("Sure, back to normal speed.", false);
     }
 
-    // 2) Normal conversation.
+    // 2) Normal conversation (or role-play).
+    if (this.scenario) {
+      this.scenarioLines.push(text);
+    }
     this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
     this.history = this.history.slice(-MAX_HISTORY_TURNS);
 
     const memory = peopleBlock([...this.participants.values()]);
-    const { reply, corrections } = await chat(this.history, this.mode, memory);
+    const { reply, corrections } = await chat(this.history, this.mode, memory, this.scenario);
     if (!reply || this.stopping) return;
     this.history.push({ role: "assistant", content: reply });
     store.addMessage(this.sessionId, null, reply);

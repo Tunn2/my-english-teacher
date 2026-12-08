@@ -5,3 +5,4 @@ export { default as mode } from "./mode.ts";
 export { default as leave } from "./leave.ts";
 export { default as progress } from "./progress.ts";
 export { default as forgetMe } from "./forget-me.ts";
+export { default as scenario } from "./scenario.ts";

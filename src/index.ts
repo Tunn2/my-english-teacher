@@ -12,6 +12,7 @@ import {
   leave,
   mode,
   progress,
+  scenario,
   test,
   youtube,
 } from "./commands/index.ts";
@@ -25,6 +26,7 @@ commands.set(mode.data.name, mode);
 commands.set(leave.data.name, leave);
 commands.set(progress.data.name, progress);
 commands.set(forgetMe.data.name, forgetMe);
+commands.set(scenario.data.name, scenario);
 
 const client = new Client({
   intents: [

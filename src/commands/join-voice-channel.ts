@@ -11,6 +11,7 @@ import {
   VoiceConnectionStatus,
 } from "@discordjs/voice";
 import { MODES, type Mode } from "../ai/prompts.ts";
+import { findScenario, SCENARIOS } from "../ai/scenarios.ts";
 import { sessions, TutorSession } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
@@ -28,6 +29,13 @@ export const data = new SlashCommandBuilder()
       .setDescription("Friend (casual chat) or teacher (corrects everything)")
       .setRequired(false)
       .addChoices(...MODES.map((m) => ({ name: m, value: m }))),
+  )
+  .addStringOption((option) =>
+    option
+      .setName("scenario")
+      .setDescription("Start straight away with a role-play situation")
+      .setRequired(false)
+      .addChoices(...SCENARIOS.map((s) => ({ name: `${s.emoji} ${s.name}`, value: s.id }))),
   );
 
 export const execute = async (interaction: ChatInputCommandInteraction) => {
@@ -136,7 +144,8 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     `Joined **${(channel as any).name}** in **${mode}** mode. Start talking! (/mode to switch, /leave to finish)\n` +
       "🗒 Conversations are saved to help track your progress. Use /progress to see it, or /forget-me to delete your data.",
   );
-  session.start().catch((err) => console.error("Greeting failed:", err));
+  const scenario = findScenario(interaction.options.getString("scenario"));
+  session.start(scenario).catch((err) => console.error("Greeting failed:", err));
 };
 
 export default {
