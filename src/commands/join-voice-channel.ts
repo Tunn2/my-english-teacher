@@ -13,6 +13,8 @@ import {
 import { MODES, type Mode } from "../ai/prompts.ts";
 import { findScenario, SCENARIOS } from "../ai/scenarios.ts";
 import { sessions, TutorSession } from "../voice/session.ts";
+import { latestAssessment, nextStep } from "../db/store.ts";
+import { stepLine } from "../voice/roadmap.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("join-channel")
@@ -144,6 +146,16 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     `Joined **${(channel as any).name}** in **${mode}** mode. Start talking! (/mode to switch, /leave to finish)\n` +
       "🗒 Conversations are saved to help track your progress. Use /progress to see it, or /forget-me to delete your data.",
   );
+  // Point the learner to their next roadmap step, or to the level test.
+  const userId = interaction.user.id;
+  const next = nextStep(userId);
+  const hint = next
+    ? `🗺️ **Your next step:** ${stepLine(next)}`
+    : latestAssessment(userId)
+      ? "🗺️ Roadmap complete! Try `/level-test` again to see your progress."
+      : "🎓 New here? Try `/level-test` to find your level and get a personal 4-week roadmap.";
+  await interaction.followUp(hint);
+
   const scenario = findScenario(interaction.options.getString("scenario"));
   session.start(scenario).catch((err) => console.error("Greeting failed:", err));
 };

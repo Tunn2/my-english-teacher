@@ -4,14 +4,18 @@ import { StreamType } from "@discordjs/voice";
 import {
   type Mode,
   PROFILE_PROMPT,
+  ASSESS_PROMPT,
   learnPrompt,
+  roadmapPrompt,
   phrasesPrompt,
   QUIZ_GRADE_PROMPT,
   SUMMARY_PROMPT,
   systemPrompt,
   vocabPrompt,
 } from "./prompts.ts";
-import type { Scenario } from "./scenarios.ts";
+import { SCENARIOS, type Scenario } from "./scenarios.ts";
+import type { Assessment, NewWeek, StepKind } from "../db/store.ts";
+import type { PlacementAnswer } from "../voice/placement.ts";
 import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
 import { pcmToWav } from "../voice/audio.ts";
 
@@ -364,3 +368,83 @@ export async function updateProfile(
   return completion.choices[0]?.message?.content?.trim() || oldProfile;
 }
 
+// ---- placement test & roadmap ---------------------------------------------
+
+const clampScore = (v: unknown) => Math.max(1, Math.min(5, Math.round(Number(v) || 1)));
+const strList = (v: unknown, max: number) =>
+  Array.isArray(v) ? v.map(str).filter(Boolean).slice(0, max) : [];
+
+/** Estimate a learner's level from their placement-test answers. */
+export async function assessLevel(answers: PlacementAnswer[], endedEarly: boolean): Promise<Assessment> {
+  const items = answers
+    .map(
+      ({ question: q, answer }, i) =>
+        `${i + 1}. [${q.skill}; target ${q.band}]` +
+        (q.passage ? `\n   Text read aloud: "${q.passage}"` : "") +
+        `\n   Question: ${q.ask}` +
+        (q.answer ? `\n   Correct answer: ${q.answer}` : "") +
+        `\n   Learner's answer: "${answer || "(no answer)"}"`,
+    )
+    .join("\n\n");
+  const { json } = await chatJson(
+    [
+      { role: "system", content: ASSESS_PROMPT },
+      {
+        role: "user",
+        content: items + (endedEarly ? "\n\n(The test stopped early: the last questions were too hard for the learner.)" : ""),
+      },
+    ],
+    0.2,
+  );
+  const level = str(json?.level).toUpperCase().match(/^(A1|A2|B1|B2|C1|C2)\+?$/)?.[0] ?? "A2";
+  return {
+    level,
+    scores: {
+      speaking: clampScore(json?.scores?.speaking),
+      grammar: clampScore(json?.scores?.grammar),
+      vocabulary: clampScore(json?.scores?.vocabulary),
+      listening: clampScore(json?.scores?.listening),
+    },
+    strengths: strList(json?.strengths, 3),
+    weaknesses: strList(json?.weaknesses, 4),
+    summary: str(json?.summary),
+  };
+}
+
+const STEP_KINDS: StepKind[] = ["learn", "scenario", "quiz", "talk"];
+
+/** A 4-week plan made only of steps the bot can actually run. */
+export async function buildRoadmap(a: Assessment): Promise<NewWeek[]> {
+  const ids = SCENARIOS.map((s) => s.id);
+  const { json } = await chatJson(
+    [
+      { role: "system", content: roadmapPrompt(ids) },
+      {
+        role: "user",
+        content:
+          `Level: ${a.level}\nScores (1-5): ${JSON.stringify(a.scores)}\n` +
+          `Strengths: ${a.strengths.join("; ")}\nWeaknesses: ${a.weaknesses.join("; ")}`,
+      },
+    ],
+    0.4,
+  );
+  const weeks: NewWeek[] = (Array.isArray(json?.weeks) ? json.weeks : [])
+    .slice(0, 4)
+    .map((w: any, i: number) => ({
+      title: str(w?.title).replace(/^(week\s*\d+\s*[:\-–]\s*)+/i, "").trim() || `Week ${i + 1}`,
+      steps: (Array.isArray(w?.steps) ? w.steps : [])
+        .map((st: any) => ({
+          kind: STEP_KINDS.includes(st?.kind) ? (st.kind as StepKind) : "talk",
+          target: str(st?.target),
+          description: str(st?.description),
+        }))
+        // A role-play must be one we actually have; otherwise make it a conversation.
+        .map((st: NewWeek["steps"][number]) =>
+          st.kind === "scenario" && !ids.includes(st.target) ? { ...st, kind: "talk" as StepKind } : st,
+        )
+        .filter((st: NewWeek["steps"][number]) => st.description)
+        .slice(0, 5),
+    }))
+    .filter((w: NewWeek) => w.steps.length);
+  return weeks;
+}

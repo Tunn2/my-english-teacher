@@ -72,6 +72,31 @@ function open(): DatabaseSync {
       UNIQUE (user_id, phrase)
     );
 
+    -- Placement-test results (latest one is the current level).
+    CREATE TABLE IF NOT EXISTS assessments (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id     TEXT NOT NULL,
+      level       TEXT NOT NULL,
+      scores      TEXT NOT NULL,          -- JSON {speaking, grammar, vocabulary, listening}: 1-5
+      strengths   TEXT NOT NULL,          -- JSON string[]
+      weaknesses  TEXT NOT NULL,          -- JSON string[]
+      summary     TEXT NOT NULL,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- The learner's current roadmap: ordered steps grouped by week.
+    CREATE TABLE IF NOT EXISTS roadmap_steps (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id      TEXT NOT NULL,
+      week         INTEGER NOT NULL,
+      week_title   TEXT NOT NULL,
+      position     INTEGER NOT NULL,
+      kind         TEXT NOT NULL,         -- learn | scenario | quiz | talk
+      target       TEXT NOT NULL DEFAULT '',  -- topic, scenario id, or conversation topic
+      description  TEXT NOT NULL,
+      done_at      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS roadmap_by_user ON roadmap_steps(user_id, week, position);
   `);
   return db;
 }
@@ -115,6 +140,8 @@ export function forgetUser(id: string): boolean {
     d.prepare("DELETE FROM messages WHERE user_id = ?").run(id);
     d.prepare("DELETE FROM corrections WHERE user_id = ?").run(id);
     d.prepare("DELETE FROM vocab WHERE user_id = ?").run(id);
+    d.prepare("DELETE FROM assessments WHERE user_id = ?").run(id);
+    d.prepare("DELETE FROM roadmap_steps WHERE user_id = ?").run(id);
     const existed = d.prepare("DELETE FROM users WHERE id = ?").run(id).changes > 0;
     d.exec("COMMIT");
     return existed;
@@ -301,3 +328,116 @@ export function allPhrases(userId: string): string[] {
     .map((r: any) => r.phrase as string);
 }
 
+// ---- placement test & roadmap ---------------------------------------------
+
+export type Scores = { speaking: number; grammar: number; vocabulary: number; listening: number };
+export type Assessment = {
+  level: string;
+  scores: Scores;
+  strengths: string[];
+  weaknesses: string[];
+  summary: string;
+  created_at?: string;
+};
+
+export function saveAssessment(userId: string, a: Assessment): void {
+  open()
+    .prepare(
+      `INSERT INTO assessments (user_id, level, scores, strengths, weaknesses, summary)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(userId, a.level, JSON.stringify(a.scores), JSON.stringify(a.strengths), JSON.stringify(a.weaknesses), a.summary);
+}
+
+export function latestAssessment(userId: string): Assessment | null {
+  const row = open()
+    .prepare("SELECT * FROM assessments WHERE user_id = ? ORDER BY id DESC LIMIT 1")
+    .get(userId) as any;
+  if (!row) return null;
+  return {
+    level: row.level,
+    scores: JSON.parse(row.scores),
+    strengths: JSON.parse(row.strengths),
+    weaknesses: JSON.parse(row.weaknesses),
+    summary: row.summary,
+    created_at: row.created_at,
+  };
+}
+
+export type StepKind = "learn" | "scenario" | "quiz" | "talk";
+export type RoadmapStep = {
+  id: number;
+  week: number;
+  week_title: string;
+  position: number;
+  kind: StepKind;
+  target: string;
+  description: string;
+  done_at: string | null;
+};
+export type NewWeek = {
+  title: string;
+  steps: { kind: StepKind; target: string; description: string }[];
+};
+
+/** Replace a learner's roadmap with a new one. */
+export function saveRoadmap(userId: string, weeks: NewWeek[]): void {
+  const d = open();
+  d.exec("BEGIN");
+  try {
+    d.prepare("DELETE FROM roadmap_steps WHERE user_id = ?").run(userId);
+    const insert = d.prepare(
+      `INSERT INTO roadmap_steps (user_id, week, week_title, position, kind, target, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    weeks.forEach((w, wi) =>
+      w.steps.forEach((st, si) =>
+        insert.run(userId, wi + 1, w.title, si + 1, st.kind, st.target, st.description),
+      ),
+    );
+    d.exec("COMMIT");
+  } catch (err) {
+    d.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export function getRoadmap(userId: string): RoadmapStep[] {
+  return open()
+    .prepare("SELECT * FROM roadmap_steps WHERE user_id = ? ORDER BY week, position")
+    .all(userId) as unknown as RoadmapStep[];
+}
+
+export function nextStep(userId: string): RoadmapStep | null {
+  const row = open()
+    .prepare(
+      "SELECT * FROM roadmap_steps WHERE user_id = ? AND done_at IS NULL ORDER BY week, position LIMIT 1",
+    )
+    .get(userId);
+  return (row as RoadmapStep | undefined) ?? null;
+}
+
+/**
+ * Tick off the first open step of this kind (whose target matches, if given).
+ * Returns the step that was completed, or null.
+ */
+export function completeStep(userId: string, kind: StepKind, target?: string): RoadmapStep | null {
+  const d = open();
+  const open_ = d
+    .prepare(
+      "SELECT * FROM roadmap_steps WHERE user_id = ? AND kind = ? AND done_at IS NULL ORDER BY week, position",
+    )
+    .all(userId, kind) as unknown as RoadmapStep[];
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const step =
+    target === undefined
+      ? open_[0]
+      : open_.find((st) => {
+          const a = norm(st.target);
+          const b = norm(target);
+          return a === b || (a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a)));
+        });
+  if (!step) return null;
+  d.prepare("UPDATE roadmap_steps SET done_at = datetime('now') WHERE id = ?").run(step.id);
+  return { ...step, done_at: "now" };
+}

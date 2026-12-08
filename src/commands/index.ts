@@ -9,3 +9,5 @@ export { default as scenario } from "./scenario.ts";
 export { default as vocab } from "./vocab.ts";
 export { default as quiz } from "./quiz.ts";
 export { default as learn } from "./learn.ts";
+export { default as levelTest } from "./level-test.ts";
+export { default as roadmap } from "./roadmap.ts";

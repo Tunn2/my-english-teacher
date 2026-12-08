@@ -10,6 +10,8 @@ import {
   forgetMe,
   joinVoiceChannel as joinVoiceChannelCommand,
   learn,
+  levelTest,
+  roadmap,
   leave,
   mode,
   progress,
@@ -33,6 +35,8 @@ commands.set(scenario.data.name, scenario);
 commands.set(vocab.data.name, vocab);
 commands.set(quiz.data.name, quiz);
 commands.set(learn.data.name, learn);
+commands.set(levelTest.data.name, levelTest);
+commands.set(roadmap.data.name, roadmap);
 
 const client = new Client({
   intents: [

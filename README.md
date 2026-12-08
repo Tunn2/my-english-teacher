@@ -38,6 +38,14 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   item, asking for directions, or booking a table. When it ends you get a list
   of useful phrases, with translations, saved to the notebook of everyone who
   took part.
+- **Level test and personal roadmap.** `/level-test` is a spoken interview of
+  about 10 minutes. Ten questions get harder step by step (from A1 to C1),
+  including two listening tasks. It stops kindly when the questions get too
+  hard. You get an estimated CEFR level, scores for speaking, grammar,
+  vocabulary and listening, and your strengths and weak points. The bot then
+  builds a **4-week roadmap** from things it can do (`/learn` topics,
+  role-plays, quizzes and conversation goals). Steps tick off automatically when
+  you do them, and the tutor steers the conversation toward your current goal.
 - **Learn new words from day one.** `/learn <topic>` teaches you 5 new words
   about any topic (travel, cooking, job interview…), matched to your level and
   skipping words you already have. In a voice session the tutor explains them
@@ -67,6 +75,8 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/join-channel [channel] [mode] [scenario]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play |
 | `/mode friend\|teacher` | Switch persona mid-session |
 | `/scenario <situation>\|off` | Start a role-play, or end it and get useful phrases |
+| `/level-test` | Spoken placement test (about 10 min): your level, strengths, weak points, and a 4-week roadmap |
+| `/roadmap [user]` | Show your roadmap, progress and next step (or a friend's) |
 | `/learn <topic> [words]` | Learn 3–8 new words about a topic (default 5). Works without a voice session too |
 | `/vocab [user]` | Show your vocabulary notebook (or a friend's) |
 | `/quiz [questions]` | Spoken quiz on your notebook words (default 5 questions) |
@@ -81,7 +91,7 @@ You can also just **say** these while talking:
 | "Say that again", "Sorry?", "Pardon?", "Repeat please" | The tutor repeats its last answer |
 | "Slower please", "Too fast", "Slow down" | It repeats the answer slower and stays slower for the session |
 | "Normal speed", "Faster please" | Back to normal speed |
-| "Stop the quiz" | Ends a running quiz early |
+| "Stop the quiz" / "Stop the test" | Ends a running quiz or level test early (a test with 3+ answers is still assessed) |
 
 The session also ends by itself when everyone leaves the voice channel.
 
@@ -192,13 +202,15 @@ src/
 │   ├── session.ts            One tutoring session: turn queue, barge-in, role-play, saving, summaries
 │   ├── commands.ts           Spoken requests ("say that again", "slower please", "stop the quiz")
 │   ├── quiz.ts               One spoken vocabulary quiz
+│   ├── placement.ts          Level-test questions (A1 → C1, incl. listening)
+│   ├── roadmap.ts            Level and roadmap cards, "next step" text
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
 │   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz grading, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
-└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary
+└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps
 build.ts                      Registers slash commands with Discord
 ```
 
@@ -207,7 +219,12 @@ build.ts                      Registers slash commands with Discord
 - **Take turns.** The bot handles one speaker at a time. While it's *thinking*,
   new speech is ignored. While it's *talking*, you can interrupt it, but about
   0.4 s of real speech is needed, so coughs and "mm-hmm" don't stop it.
-- **During a quiz, only the person being quizzed is listened to.**
+- **During a quiz or level test, only that person is listened to.** In the
+  test, you can pause for up to 2 s to think before the bot treats your answer
+  as finished.
+- **The level is an estimate by a local AI model,** useful for planning but not
+  an official exam result. Retake `/level-test` after finishing your roadmap to
+  see your progress (the result shows "was A2" and so on).
 - **Expect a reply about 5–7 s after you stop talking.** Most of that time is
   the language model.
 - **A lone "Thank you." is ignored** because it's Whisper's most common

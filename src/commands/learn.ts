@@ -4,7 +4,8 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import { learnWords } from "../ai/ai.ts";
-import { addVocab, allPhrases, getUser, upsertUser } from "../db/store.ts";
+import { addVocab, allPhrases, completeStep, getUser, nextStep, upsertUser } from "../db/store.ts";
+import { stepAction } from "../voice/roadmap.ts";
 import { sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
@@ -47,6 +48,8 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   }
 
   const session = interaction.guildId ? sessions.get(interaction.guildId) : null;
+  const step = completeStep(user.id, "learn", topic);
+  const next = step ? nextStep(user.id) : null;
   const embed = new EmbedBuilder()
     .setTitle(`📚 ${saved.length} new words about "${topic}" for ${name}`)
     .setColor(0x3498db)
@@ -66,6 +69,12 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
         ? "📒 Saved to your notebook. Try to use them while we talk. Then test yourself with /quiz!"
         : "📒 Saved to your notebook. Join a voice channel with /join-channel to practise them, and use /quiz to test yourself.",
     });
+  if (step) {
+    embed.addFields({
+      name: "✅ Roadmap step done",
+      value: `${step.description}${next ? `\n👉 Next: ${stepAction(next)}` : "\n🎉 Roadmap complete!"}`,
+    });
+  }
   await interaction.editReply({ embeds: [embed] });
 
   session?.startLearning(user.id, topic, saved).catch((err) => console.error("Teaching words failed:", err));

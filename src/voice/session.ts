@@ -9,6 +9,8 @@ import {
 } from "@discordjs/voice";
 import { EmbedBuilder, type Guild, type SendableChannels } from "discord.js";
 import {
+  assessLevel,
+  buildRoadmap,
   chat,
   extractVocab,
   saidTarget,
@@ -22,15 +24,21 @@ import {
   type Turn,
   type VocabItem,
 } from "../ai/ai.ts";
-import { greeting, peopleBlock, practiceBlock, type Mode } from "../ai/prompts.ts";
+import { focusBlock, greeting, peopleBlock, practiceBlock, type Mode } from "../ai/prompts.ts";
 import type { Scenario } from "../ai/scenarios.ts";
 import * as store from "../db/store.ts";
 import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
 import { matchVoiceCommand } from "./commands.ts";
 import { QuizRun } from "./quiz.ts";
+import { PlacementTest } from "./placement.ts";
+import { assessmentEmbed, roadmapEmbed, stepAction, stepLine } from "./roadmap.ts";
 
 const MIN_UTTERANCE_SECONDS = 0.6;
 const SILENCE_END_MS = 1000;
+/** Longer pause allowed during the level test, so thinking pauses don't cut answers off. */
+const TEST_SILENCE_END_MS = 2000;
+/** Sentences someone must say in a session to complete a "talk" roadmap step. */
+const TALK_STEP_SENTENCES = 6;
 const MAX_HISTORY_TURNS = 30;
 /** How much real voice it takes to interrupt the tutor while it's talking. */
 const BARGE_IN_MS = 400;
@@ -39,7 +47,7 @@ const SLOW_SPEED = 0.8;
 
 export const sessions = new Map<string, TutorSession>();
 
-type Participant = { id: string; name: string; profile: string };
+type Participant = { id: string; name: string; profile: string; level: string };
 export type PersonSummary = { name: string; summary: string };
 type Phase = "idle" | "thinking" | "speaking";
 
@@ -74,6 +82,7 @@ export class TutorSession {
   private quiz: QuizRun | null = null;
   /** Words from /learn that each person is practising: userId → phrases not used yet. */
   private practice = new Map<string, string[]>();
+  private placement: PlacementTest | null = null;
 
   constructor(opts: {
     guild: Guild;
@@ -158,6 +167,9 @@ export class TutorSession {
   private async postScenarioPhrases() {
     const sc = this.scenario;
     if (!sc) return;
+    for (const userId of this.scenarioSpeakers) {
+      if (store.getSessionMessages(this.sessionId, userId).length) await this.tickStep(userId, "scenario", sc.id);
+    }
     try {
       const phrases = await scenarioPhrases(sc, this.scenarioLines);
       if (phrases.length === 0) return;
@@ -197,6 +209,7 @@ export class TutorSession {
   /** Start a spoken vocabulary quiz for one person. Returns a message for the command reply. */
   async startQuiz(userId: string, count: number): Promise<{ ok: boolean; message: string }> {
     if (this.quiz) return { ok: false, message: "A quiz is already running." };
+    if (this.placement) return { ok: false, message: "A level test is running. Try again after it." };
     const words = store.pickQuizVocab(userId, count);
     const person = await this.participant(userId);
     if (words.length === 0) {
@@ -242,9 +255,129 @@ export class TutorSession {
           ),
       ],
     });
+    if (quiz.results.length >= 3) await this.tickStep(quiz.userId, "quiz");
     const line = quiz.results.length ? quiz.finalLine() : `Okay, quiz stopped. Let's keep talking!`;
     this.remember(null, line);
     await this.say(lead ? `${lead} ${line}` : line);
+  }
+
+  // ---- level test & roadmap -------------------------------------------------------
+
+  /** Start the spoken placement test for one person. */
+  async startPlacement(userId: string): Promise<{ ok: boolean; message: string }> {
+    if (this.placement) return { ok: false, message: "A level test is already running." };
+    if (this.quiz) return { ok: false, message: "A quiz is running. Try again after it." };
+    const person = await this.participant(userId);
+    const test = new PlacementTest(userId, person.name);
+    this.placement = test;
+    this.enqueue(async () => {
+      await this.post(
+        `🎓 **Level test for ${person.name}:** ${test.total} questions, about 8–10 minutes. ` +
+          `Answer out loud, as much as you can; take your time. Say "say that again" to hear a question again, or "stop the test" to end early.\n` +
+          `**Q1:** ${test.questionText()}`,
+      );
+      const intro =
+        `Okay ${person.name}, let's find your English level. I'll ask you ${test.total} questions, and they get a bit harder each time. ` +
+        `Don't worry about mistakes, just say as much as you can. ${test.question()}`;
+      this.lastSpoken = intro;
+      await this.say(intro);
+    });
+    return { ok: true, message: `🎓 Starting the level test for ${person.name}. Listen!` };
+  }
+
+  private async handlePlacementAnswer(test: PlacementTest, text: string) {
+    test.answer(text);
+    if (!test.done) {
+      await this.post(`**Q${test.number}:** ${test.questionText()}`);
+      const ack = ["Thank you.", "Okay, thanks.", "Great.", "Thanks for that.", "Alright."][test.number % 5];
+      await this.say(`${ack} ${test.question()}`);
+      return;
+    }
+    await this.finishPlacement(test, false);
+  }
+
+  /** Assess the answers, then build the roadmap in the background. */
+  private async finishPlacement(test: PlacementTest, stoppedByLearner: boolean) {
+    this.placement = null;
+    if (test.answers.length < 3) {
+      await this.post("🎓 _Level test cancelled (too few answers to judge). Try `/level-test` again any time._");
+      return this.say("Okay, let's stop the test here. We can try again any time!", false);
+    }
+
+    await this.post("⏳ _Checking your answers… this takes about 20 seconds._");
+    const previous = store.latestAssessment(test.userId)?.level;
+    // Talk while the model works.
+    const [assessment] = await Promise.all([
+      assessLevel(test.answers, test.endedEarly && !stoppedByLearner),
+      this.say(
+        test.endedEarly
+          ? `Thank you, ${test.userName}, that's enough for today. You did well! Give me a moment to check your answers.`
+          : `That's the end of the test. Thank you, ${test.userName}! Give me a moment to check your answers.`,
+        false,
+      ),
+    ]);
+    store.saveAssessment(test.userId, assessment);
+    const person = this.participants.get(test.userId);
+    if (person) person.level = assessment.level;
+
+    await this.send({ embeds: [assessmentEmbed(test.userName, assessment, previous)] });
+    const levelLine =
+      `Your English level is about ${assessment.level.replace("+", " plus")}. ` +
+      (assessment.strengths[0] ? `A strength: ${assessment.strengths[0]}. ` : "") +
+      (assessment.weaknesses[0] ? `Something to work on: ${assessment.weaknesses[0]}. ` : "") +
+      `I'm now making a four-week plan for you.`;
+    this.remember(null, levelLine);
+    await this.say(levelLine);
+
+    // The roadmap takes ~20 s more: build it without blocking the conversation.
+    void this.makeRoadmap(test.userId, test.userName, assessment.level);
+  }
+
+  private async makeRoadmap(userId: string, name: string, level: string) {
+    try {
+      const assessment = store.latestAssessment(userId);
+      if (!assessment) return;
+      const weeks = await buildRoadmap(assessment);
+      if (weeks.length === 0) throw new Error("empty roadmap");
+      store.saveRoadmap(userId, weeks);
+      const steps = store.getRoadmap(userId);
+      await this.send({ embeds: [roadmapEmbed(name, level, steps)] });
+      const first = steps[0];
+      if (!this.stopping && first) {
+        this.enqueue(async () => {
+          const line = `${name}, your four-week plan is ready! Type slash roadmap any time to see it. Your first step: ${first.description}`;
+          this.remember(null, line);
+          await this.say(line);
+        });
+      }
+    } catch (err) {
+      console.error("Building the roadmap failed:", err);
+      await this.post("⚠️ _I couldn't build the roadmap this time. Use `/roadmap` to try again._");
+    }
+  }
+
+  /** Tick off a roadmap step and tell the learner. */
+  private async tickStep(userId: string, kind: store.StepKind, target?: string) {
+    const step = store.completeStep(userId, kind, target);
+    if (!step) return;
+    const name = this.participants.get(userId)?.name ?? "someone";
+    const next = store.nextStep(userId);
+    await this.post(
+      `✅ _Roadmap step done for ${name}:_ ${step.description}` + (next ? `\n👉 _Next:_ ${stepLine(next)}` : "\n🎉 _Roadmap complete!_"),
+    );
+  }
+
+  private focusMemory(): string {
+    return focusBlock(
+      [...this.participants.values()].map((p) => {
+        const step = store.nextStep(p.id);
+        return {
+          name: p.name,
+          level: p.level,
+          focus: step?.kind === "talk" ? `${step.description}${step.target ? ` (topic: ${step.target})` : ""}` : "",
+        };
+      }),
+    );
   }
 
   // ---- session end ------------------------------------------------------------
@@ -265,6 +398,7 @@ export class TutorSession {
     sessions.delete(this.guild.id);
     store.endSession(this.sessionId);
     this.quiz = null;
+    this.placement = null;
     if (this.scenario) await this.postScenarioPhrases();
 
     const results: PersonSummary[] = [];
@@ -273,7 +407,15 @@ export class TutorSession {
       const said = store.getSessionMessages(this.sessionId, person.id);
       if (said.length === 0) continue;
       try {
-        results.push({ name: person.name, summary: await summarize(corrections) });
+        let summary = await summarize(corrections);
+        // A "talk" step counts as done once they've had a real conversation.
+        if (said.length >= TALK_STEP_SENTENCES && store.nextStep(person.id)?.kind === "talk") {
+          const step = store.completeStep(person.id, "talk");
+          if (step) summary += `\n\n✅ Roadmap step done: ${step.description}`;
+        }
+        const next = store.nextStep(person.id);
+        if (next) summary += `\n👉 Next step: ${stepAction(next)}`;
+        results.push({ name: person.name, summary });
         store.setProfile(person.id, await updateProfile(person.name, person.profile, said, corrections));
       } catch (err) {
         console.error(`Failed to wrap up session for ${person.name}:`, err);
@@ -295,7 +437,12 @@ export class TutorSession {
       // fall back to the generic name
     }
     store.upsertUser(userId, name);
-    const person = { id: userId, name, profile: store.getUser(userId)?.profile ?? "" };
+    const person = {
+      id: userId,
+      name,
+      profile: store.getUser(userId)?.profile ?? "",
+      level: store.latestAssessment(userId)?.level ?? "",
+    };
     this.participants.set(userId, person);
     return person;
   }
@@ -307,6 +454,7 @@ export class TutorSession {
     if (this.phase === "thinking") return;
     // During a quiz, only the person being quizzed is listened to.
     if (this.quiz && userId !== this.quiz.userId) return;
+    if (this.placement && userId !== this.placement.userId) return;
 
     this.listening.add(userId);
     const startedWhileSpeaking = this.phase === "speaking";
@@ -314,7 +462,10 @@ export class TutorSession {
     let interrupted = false;
 
     const opusStream = this.connection.receiver.subscribe(userId, {
-      end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_END_MS },
+      end: {
+        behavior: EndBehaviorType.AfterSilence,
+        duration: this.placement ? TEST_SILENCE_END_MS : SILENCE_END_MS,
+      },
     });
 
     const onChunk = (chunk: Buffer) => {
@@ -371,6 +522,9 @@ export class TutorSession {
     // 1) Spoken requests the bot handles itself (no language model needed).
     const command = matchVoiceCommand(text);
     if (command === "stop-quiz" && this.quiz) return this.finishQuiz(this.quiz);
+    if (command === "stop-quiz" && this.placement && this.placement.userId === userId) {
+      return this.finishPlacement(this.placement, true);
+    }
     if (command === "repeat" && this.lastSpoken) {
       await this.post("🔁 _Repeating…_");
       return this.say(this.lastSpoken);
@@ -386,7 +540,8 @@ export class TutorSession {
       return this.say("Sure, back to normal speed.", false);
     }
 
-    // 2) Quiz answers.
+    // 2) Level-test and quiz answers.
+    if (this.placement && this.placement.userId === userId) return this.handlePlacementAnswer(this.placement, text);
     if (this.quiz && this.quiz.userId === userId) return this.handleQuizAnswer(this.quiz, person, text);
 
     // 3) Normal conversation (or role-play).
@@ -398,7 +553,7 @@ export class TutorSession {
     this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
     this.history = this.history.slice(-MAX_HISTORY_TURNS);
 
-    const memory = peopleBlock([...this.participants.values()]) + this.practiceMemory();
+    const memory = peopleBlock([...this.participants.values()]) + this.practiceMemory() + this.focusMemory();
     const { reply, corrections } = await chat(this.history, this.mode, memory, this.scenario);
     if (!reply || this.stopping) return;
     this.history.push({ role: "assistant", content: reply });

@@ -13,14 +13,17 @@ const clean = (text: string) =>
     .trim();
 
 // Optional politeness around a request: "sorry, could you ... please?"
-const PRE = String.raw`^(?:(?:sorry|excuse me|um|uh|oh|ok|okay|hey|teacher|tutor)\s+)*(?:(?:can|could|would|will) you\s+)?(?:please\s+)?`;
+const PRE = String.raw`^(?:(?:sorry|excuse me|um|uh|oh|ok|okay|hey|teacher|tutor)\s+)*(?:(?:can|could|would|will) (?:you|we)\s+|let'?s\s+|i (?:want|would like|'d like) to\s+)?(?:please\s+)?`;
 const POST = String.raw`(?:\s+(?:please|again|for me|a bit|a little|a little bit|more|thanks|thank you))*$`;
 const re = (core: string) => new RegExp(PRE + core + POST);
 
 const PATTERNS: [VoiceCommand, RegExp[]][] = [
   [
     "stop-quiz",
-    [re(String.raw`(?:stop|end|finish|quit|cancel)(?: the)? quiz`), re(String.raw`no more quiz(?:zes)?`)],
+    [
+      re(String.raw`(?:stop|end|finish|quit|cancel)(?: the| this)? (?:quiz|test|level test)`),
+      re(String.raw`no more (?:quiz(?:zes)?|questions)`),
+    ],
   ],
   [
     "slower",

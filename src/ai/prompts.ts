@@ -129,3 +129,37 @@ Look at what the learner just said (from speech recognition). Pick 0-2 English w
 NEVER pick: verb tenses or conjugations (went, gave, has been: those are grammar), basic words (go, like, friend, very, happy), fillers or phrases like "a little bit", "coming up".
 Respond with JSON: {"vocab": [{"phrase": string, "meaning_en": string (short simple definition), "meaning_native": string (meaning in ${nativeLanguage()}), "example": string (one short natural sentence)}]}. Use {"vocab": []} if nothing fits.`;
 
+/** Judge a spoken placement test. Returns JSON. */
+export const ASSESS_PROMPT = `You are an experienced English examiner. A learner just did a SPOKEN placement test. Their answers come from speech recognition, so ignore punctuation and small transcription glitches; judge what they could say.
+Each item shows the skill tested, the target CEFR band, the question, and the learner's answer. Listening items also show the correct answer: judge how much they understood.
+Estimate their overall CEFR level using the levels A1, A2, B1, B2, C1 (you may use a half step like "A2+" or "B1+"). Be realistic: a learner who only manages short simple sentences is A2 at most; B1 needs connected sentences about familiar topics; B2 needs clear opinions with reasons and some complex grammar.
+If the test stopped early because the questions became too hard, that is strong evidence of the level.
+Respond with JSON:
+{"level": string,
+ "scores": {"speaking": 1-5, "grammar": 1-5, "vocabulary": 1-5, "listening": 1-5},
+ "strengths": [string] (2-3 short points),
+ "weaknesses": [string] (2-4 short, specific points, e.g. "past tense of irregular verbs", "linking ideas with because/so/although"),
+ "summary": string (2-3 encouraging sentences to the learner, simple English, say "you")}`;
+
+/** Build a 4-week roadmap from an assessment. Returns JSON. */
+export const roadmapPrompt = (scenarioIds: string[]) => `You are an English teacher planning 4 weeks of speaking practice for one learner, based on their placement test.
+The learner practises with a voice tutor bot. Every step MUST be one of these kinds:
+- "learn": learn 5 new words about a topic. "target" = a short topic (1-3 words), e.g. "travel", "feelings", "job interview".
+- "scenario": a role-play. "target" MUST be exactly one of: ${scenarioIds.join(", ")}.
+- "quiz": a spoken quiz on the words they collected. "target" = "".
+- "talk": a conversation with the tutor that practises one thing. "target" = a short conversation topic or grammar focus, e.g. "last weekend (past tense)", "plans for the future".
+Make 4 weeks, each with a clear title and 3-4 steps. Fix the learner's weaknesses first, use their level (easier situations first for A1-A2), mix the kinds, and end every week with a "quiz". Each "description" is one short, motivating sentence telling the learner what to do and why (simple English).
+Respond with JSON: {"weeks": [{"title": string, "steps": [{"kind": "learn"|"scenario"|"quiz"|"talk", "target": string, "description": string}]}]}`;
+
+/** Tell the tutor what the learner is working on right now (from their roadmap). */
+export const focusBlock = (items: { name: string; level: string; focus: string }[]) => {
+  const active = items.filter((i) => i.level || i.focus);
+  if (active.length === 0) return "";
+  return `
+
+LEARNING PLAN:
+${active
+  .map((i) => `- ${i.name}: ${i.level ? `level ${i.level}. ` : ""}${i.focus ? `Current goal: ${i.focus}` : ""}`)
+  .join("\n")}
+Match your English to each person's level. If someone has a current "talk" goal, gently steer the conversation toward it.`;
+};
