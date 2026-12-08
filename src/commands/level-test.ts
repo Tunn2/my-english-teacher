@@ -3,7 +3,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
-import { sessions } from "../voice/session.ts";
+import { replyFlags, sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("level-test")
@@ -18,7 +18,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     });
     return;
   }
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: replyFlags(interaction.guildId) });
   const { message } = await session.startPlacement(interaction.user.id);
   await interaction.editReply(message);
 };

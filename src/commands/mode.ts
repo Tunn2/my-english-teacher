@@ -4,7 +4,7 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import { MODES, type Mode } from "../ai/prompts.ts";
-import { sessions } from "../voice/session.ts";
+import { replyFlags, sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("mode")
@@ -29,7 +29,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
 
   const mode = interaction.options.getString("mode", true) as Mode;
   session.setMode(mode);
-  await interaction.reply(`Switched to **${mode}** mode.`);
+  await interaction.reply({ content: `Switched to **${mode}** mode.`, flags: replyFlags(interaction.guildId) });
 };
 
 export default { data, execute };

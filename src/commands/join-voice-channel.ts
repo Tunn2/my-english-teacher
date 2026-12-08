@@ -1,6 +1,7 @@
 import {
   ChannelType,
   ChatInputCommandInteraction,
+  MessageFlags,
   PermissionsBitField,
   SlashCommandBuilder,
 } from "discord.js";
@@ -38,6 +39,12 @@ export const data = new SlashCommandBuilder()
       .setDescription("Start straight away with a role-play situation")
       .setRequired(false)
       .addChoices(...SCENARIOS.map((s) => ({ name: `${s.emoji} ${s.name}`, value: s.id }))),
+  )
+  .addBooleanOption((option) =>
+    option
+      .setName("private")
+      .setDescription("Don't post the conversation in this chat; send it to each person's DMs instead")
+      .setRequired(false),
   );
 
 export const execute = async (interaction: ChatInputCommandInteraction) => {
@@ -90,6 +97,9 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   }
 
   const mode = (interaction.options.getString("mode") ?? "friend") as Mode;
+  const isPrivate = interaction.options.getBoolean("private") ?? false;
+  // In private mode, command replies are only visible to the person who ran them.
+  const flags = isPrivate ? MessageFlags.Ephemeral : undefined;
 
   const existing = getVoiceConnection(guild.id);
   if (existing) {
@@ -117,7 +127,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     selfDeaf: false,
   });
 
-  await interaction.deferReply();
+  await interaction.deferReply({ flags });
 
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
@@ -138,12 +148,17 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     connection,
     textChannel,
     botUserId: interaction.client.user.id,
+    ownerId: interaction.user.id,
+    isPrivate,
     mode,
   });
   sessions.set(guild.id, session);
 
   await interaction.editReply(
-    `Joined **${(channel as any).name}** in **${mode}** mode. Start talking! (/mode to switch, /leave to finish)\n` +
+    `Joined **${(channel as any).name}** in **${mode}** mode${isPrivate ? " 🔒 **(private)**" : ""}. Start talking! (/mode to switch, /leave to finish)\n` +
+      (isPrivate
+        ? "🔒 Nothing will be posted in this chat. Each person gets their transcript, corrections and results in their **DMs**.\n"
+        : "") +
       "🗒 Conversations are saved to help track your progress. Use /progress to see it, or /forget-me to delete your data.",
   );
   // Point the learner to their next roadmap step, or to the level test.
@@ -154,7 +169,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     : latestAssessment(userId)
       ? "🗺️ Roadmap complete! Try `/level-test` again to see your progress."
       : "🎓 New here? Try `/level-test` to find your level and get a personal 4-week roadmap.";
-  await interaction.followUp(hint);
+  await interaction.followUp({ content: hint, flags });
 
   const scenario = findScenario(interaction.options.getString("scenario"));
   session.start(scenario).catch((err) => console.error("Greeting failed:", err));

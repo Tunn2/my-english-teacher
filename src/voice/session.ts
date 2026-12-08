@@ -7,7 +7,7 @@ import {
   type AudioPlayer,
   type VoiceConnection,
 } from "@discordjs/voice";
-import { EmbedBuilder, type Guild, type SendableChannels } from "discord.js";
+import { EmbedBuilder, MessageFlags, type Guild, type SendableChannels } from "discord.js";
 import {
   assessLevel,
   buildRoadmap,
@@ -47,8 +47,12 @@ const SLOW_SPEED = 0.8;
 
 export const sessions = new Map<string, TutorSession>();
 
+/** Reply flags for commands: "only you can see this" while a private session runs in the server. */
+export const replyFlags = (guildId: string | null) =>
+  guildId && sessions.get(guildId)?.isPrivate ? MessageFlags.Ephemeral : undefined;
+
 type Participant = { id: string; name: string; profile: string; level: string };
-export type PersonSummary = { name: string; summary: string };
+export type PersonSummary = { userId: string; name: string; summary: string };
 type Phase = "idle" | "thinking" | "speaking";
 
 export class TutorSession {
@@ -57,6 +61,10 @@ export class TutorSession {
   readonly connection: VoiceConnection;
   readonly textChannel: SendableChannels | null;
   readonly botUserId: string;
+  /** Who ran /join-channel. */
+  readonly ownerId: string;
+  /** Private mode: nothing in the server chat; everything goes to DMs. */
+  readonly isPrivate: boolean;
   readonly sessionId: number;
   mode: Mode;
 
@@ -90,6 +98,8 @@ export class TutorSession {
     connection: VoiceConnection;
     textChannel: SendableChannels | null;
     botUserId: string;
+    ownerId: string;
+    isPrivate: boolean;
     mode: Mode;
   }) {
     this.guild = opts.guild;
@@ -97,6 +107,8 @@ export class TutorSession {
     this.connection = opts.connection;
     this.textChannel = opts.textChannel;
     this.botUserId = opts.botUserId;
+    this.ownerId = opts.ownerId;
+    this.isPrivate = opts.isPrivate;
     this.mode = opts.mode;
     this.sessionId = store.startSession(this.guild.id, this.channelId, this.mode);
 
@@ -128,6 +140,11 @@ export class TutorSession {
     return this.enqueue(async () => {
       const text = greeting(this.mode);
       this.remember(null, text);
+      if (this.isPrivate) {
+        await this.send({
+          content: `🔒 **Private session in ${this.guild.name}.** Nothing is posted in the server. Your transcript, corrections and results will appear here.`,
+        });
+      }
       await this.post(`🤖 **Tutor (${this.mode}):** ${text}`);
       await this.say(text);
     });
@@ -222,7 +239,7 @@ export class TutorSession {
     const quiz = this.quiz;
     this.enqueue(async () => {
       const line = `Quiz time, ${person.name}! ${quiz.question()}`;
-      await this.post(`🧩 **Quiz for ${person.name}:** ${quiz.total} question(s). Answer out loud! Say "stop the quiz" to end early.\n**Q1:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`);
+      await this.post(`🧩 **Quiz for ${person.name}:** ${quiz.total} question(s). Answer out loud! Say "stop the quiz" to end early.\n**Q1:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`, [], "", userId);
       this.lastSpoken = line;
       await this.say(line);
     });
@@ -234,6 +251,9 @@ export class TutorSession {
     await this.post(
       `${correct ? "✅" : "❌"} **${item.phrase}**: ${feedback}` +
         (quiz.done ? "" : `\n**Q${quiz.results.length + 1}:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`),
+      [],
+      "",
+      quiz.userId,
     );
     if (!quiz.done) {
       await this.say(`${feedback} ${quiz.question()}`);
@@ -254,7 +274,7 @@ export class TutorSession {
               "No questions answered.",
           ),
       ],
-    });
+    }, quiz.userId);
     if (quiz.results.length >= 3) await this.tickStep(quiz.userId, "quiz");
     const line = quiz.results.length ? quiz.finalLine() : `Okay, quiz stopped. Let's keep talking!`;
     this.remember(null, line);
@@ -275,6 +295,9 @@ export class TutorSession {
         `🎓 **Level test for ${person.name}:** ${test.total} questions, about 8–10 minutes. ` +
           `Answer out loud, as much as you can; take your time. Say "say that again" to hear a question again, or "stop the test" to end early.\n` +
           `**Q1:** ${test.questionText()}`,
+        [],
+        "",
+        userId,
       );
       const intro =
         `Okay ${person.name}, let's find your English level. I'll ask you ${test.total} questions, and they get a bit harder each time. ` +
@@ -288,7 +311,7 @@ export class TutorSession {
   private async handlePlacementAnswer(test: PlacementTest, text: string) {
     test.answer(text);
     if (!test.done) {
-      await this.post(`**Q${test.number}:** ${test.questionText()}`);
+      await this.post(`**Q${test.number}:** ${test.questionText()}`, [], "", test.userId);
       const ack = ["Thank you.", "Okay, thanks.", "Great.", "Thanks for that.", "Alright."][test.number % 5];
       await this.say(`${ack} ${test.question()}`);
       return;
@@ -300,11 +323,11 @@ export class TutorSession {
   private async finishPlacement(test: PlacementTest, stoppedByLearner: boolean) {
     this.placement = null;
     if (test.answers.length < 3) {
-      await this.post("🎓 _Level test cancelled (too few answers to judge). Try `/level-test` again any time._");
+      await this.post("🎓 _Level test cancelled (too few answers to judge). Try `/level-test` again any time._", [], "", test.userId);
       return this.say("Okay, let's stop the test here. We can try again any time!", false);
     }
 
-    await this.post("⏳ _Checking your answers… this takes about 20 seconds._");
+    await this.post("⏳ _Checking your answers… this takes about 20 seconds._", [], "", test.userId);
     const previous = store.latestAssessment(test.userId)?.level;
     // Talk while the model works.
     const [assessment] = await Promise.all([
@@ -320,7 +343,7 @@ export class TutorSession {
     const person = this.participants.get(test.userId);
     if (person) person.level = assessment.level;
 
-    await this.send({ embeds: [assessmentEmbed(test.userName, assessment, previous)] });
+    await this.send({ embeds: [assessmentEmbed(test.userName, assessment, previous)] }, test.userId);
     const levelLine =
       `Your English level is about ${assessment.level.replace("+", " plus")}. ` +
       (assessment.strengths[0] ? `A strength: ${assessment.strengths[0]}. ` : "") +
@@ -341,7 +364,7 @@ export class TutorSession {
       if (weeks.length === 0) throw new Error("empty roadmap");
       store.saveRoadmap(userId, weeks);
       const steps = store.getRoadmap(userId);
-      await this.send({ embeds: [roadmapEmbed(name, level, steps)] });
+      await this.send({ embeds: [roadmapEmbed(name, level, steps)] }, userId);
       const first = steps[0];
       if (!this.stopping && first) {
         this.enqueue(async () => {
@@ -352,7 +375,7 @@ export class TutorSession {
       }
     } catch (err) {
       console.error("Building the roadmap failed:", err);
-      await this.post("⚠️ _I couldn't build the roadmap this time. Use `/roadmap` to try again._");
+      await this.post("⚠️ _I couldn't build the roadmap this time. Use `/roadmap` to try again._", [], "", userId);
     }
   }
 
@@ -364,6 +387,9 @@ export class TutorSession {
     const next = store.nextStep(userId);
     await this.post(
       `✅ _Roadmap step done for ${name}:_ ${step.description}` + (next ? `\n👉 _Next:_ ${stepLine(next)}` : "\n🎉 _Roadmap complete!_"),
+      [],
+      "",
+      userId,
     );
   }
 
@@ -415,7 +441,7 @@ export class TutorSession {
         }
         const next = store.nextStep(person.id);
         if (next) summary += `\n👉 Next step: ${stepAction(next)}`;
-        results.push({ name: person.name, summary });
+        results.push({ userId: person.id, name: person.name, summary });
         store.setProfile(person.id, await updateProfile(person.name, person.profile, said, corrections));
       } catch (err) {
         console.error(`Failed to wrap up session for ${person.name}:`, err);
@@ -516,7 +542,7 @@ export class TutorSession {
     const text = await transcribe(pcm, this.lastSpoken);
     if (!text) return;
     const person = await this.participant(userId);
-    await this.post(`🗣 **${person.name}:** ${text}`);
+    await this.post(`🗣 **${person.name}:** ${text}`, [], "", userId);
     store.addMessage(this.sessionId, userId, text);
 
     // 1) Spoken requests the bot handles itself (no language model needed).
@@ -526,17 +552,17 @@ export class TutorSession {
       return this.finishPlacement(this.placement, true);
     }
     if (command === "repeat" && this.lastSpoken) {
-      await this.post("🔁 _Repeating…_");
+      await this.post("🔁 _Repeating…_", [], "", userId);
       return this.say(this.lastSpoken);
     }
     if (command === "slower" && this.lastSpoken) {
       this.speedFactor = SLOW_SPEED;
-      await this.post('🐢 _Speaking slower from now on. Say "normal speed" to change back._');
+      await this.post('🐢 _Speaking slower from now on. Say "normal speed" to change back._', [], "", userId);
       return this.say(this.lastSpoken);
     }
     if (command === "normal-speed") {
       this.speedFactor = 1;
-      await this.post("🐇 _Back to normal speed._");
+      await this.post("🐇 _Back to normal speed._", [], "", userId);
       return this.say("Sure, back to normal speed.", false);
     }
 
@@ -563,7 +589,7 @@ export class TutorSession {
     const praise = usedNewWords.length
       ? `\n🎯 _${person.name} used a new word: ${usedNewWords.map((w) => `**${w}**`).join(", ")}!_`
       : "";
-    await this.post(`🤖 **Tutor:** ${reply}${praise}`, corrections, person.name);
+    await this.post(`🤖 **Tutor:** ${reply}${praise}`, corrections, person.name, userId);
     // Collect notebook words in the background (posted when ready; never delays the conversation).
     void this.collectVocab(person, text);
     await this.say(reply);
@@ -616,7 +642,7 @@ export class TutorSession {
     if (this.stopping) return;
     try {
       const saved = (await extractVocab(text)).filter((v) => store.addVocab(person.id, v));
-      if (saved.length) await this.post(vocabLines(person.name, saved).trim());
+      if (saved.length) await this.post(vocabLines(person.name, saved).trim(), [], "", person.id);
     } catch (err) {
       console.error("Collecting vocabulary failed:", err);
     }
@@ -648,16 +674,50 @@ export class TutorSession {
     }
   }
 
-  private async send(message: { content?: string; embeds?: EmbedBuilder[] }) {
-    if (!this.textChannel) return;
+  /** People who couldn't receive DMs (told once in the channel). */
+  private dmBlocked = new Set<string>();
+
+  /**
+   * Deliver a message. Normal mode: the session's text channel.
+   * Private mode: a DM to `to`, or to everyone in the session when `to` is not given.
+   */
+  async send(message: { content?: string; embeds?: EmbedBuilder[] }, to?: string) {
+    if (!this.isPrivate) {
+      if (!this.textChannel) return;
+      try {
+        await this.textChannel.send(message);
+      } catch (err) {
+        console.error("Failed to post message:", err);
+      }
+      return;
+    }
+    const recipients = to ? [to] : this.audience();
+    await Promise.all(recipients.map((id) => this.sendDm(id, message)));
+  }
+
+  /** Everyone who should see general messages in private mode. */
+  private audience(): string[] {
+    return [...new Set([this.ownerId, ...this.participants.keys()])];
+  }
+
+  private async sendDm(userId: string, message: { content?: string; embeds?: EmbedBuilder[] }) {
+    if (this.dmBlocked.has(userId)) return;
     try {
-      await this.textChannel.send(message);
+      await this.guild.client.users.send(userId, message);
     } catch (err) {
-      console.error("Failed to post message:", err);
+      this.dmBlocked.add(userId);
+      console.error(`Can't DM ${userId}:`, (err as Error).message);
+      // Tell them once, without revealing anything from the conversation.
+      await this.textChannel
+        ?.send(
+          `🔒 <@${userId}> I can't send you private messages, so your corrections from this private session won't be shown. ` +
+            "To fix it: right-click the server icon → **Privacy Settings** → turn on **Direct Messages**.",
+        )
+        .catch(() => {});
     }
   }
 
-  async post(content: string, corrections: Correction[] = [], forName = "") {
+  async post(content: string, corrections: Correction[] = [], forName = "", to?: string) {
     const embeds =
       corrections.length > 0
         ? [
@@ -672,7 +732,7 @@ export class TutorSession {
               ),
           ]
         : [];
-    await this.send({ content: content.slice(0, 2000), embeds });
+    await this.send({ content: content.slice(0, 2000), embeds }, to);
   }
 }
 
@@ -697,3 +757,16 @@ export function summaryEmbeds(results: PersonSummary[]): EmbedBuilder[] {
   );
 }
 
+/**
+ * Show the end-of-session summaries: in the channel normally, or each person's
+ * own summary in their DMs for a private session.
+ */
+export async function deliverSummaries(session: TutorSession, results: PersonSummary[], intro: string) {
+  if (!session.isPrivate) {
+    if (results.length) await session.send({ content: intro, embeds: summaryEmbeds(results) });
+    return;
+  }
+  for (const r of results) {
+    await session.send({ content: `👋 Session ended. Here's how you did:`, embeds: summaryEmbeds([r]) }, r.userId);
+  }
+}

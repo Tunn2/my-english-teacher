@@ -2,6 +2,7 @@ import {
   ChatInputCommandInteraction,
   SlashCommandBuilder,
 } from "discord.js";
+import { replyFlags } from "../voice/session.ts";
 import { buildRoadmap } from "../ai/ai.ts";
 import { getRoadmap, latestAssessment, saveRoadmap } from "../db/store.ts";
 import { roadmapEmbed } from "../voice/roadmap.ts";
@@ -19,15 +20,17 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   const assessment = latestAssessment(target.id);
 
   if (!assessment) {
-    await interaction.reply(
+    await interaction.reply({
+      flags: replyFlags(interaction.guildId),
+      content:
       isSelf
         ? "🗺️ You don't have a roadmap yet. Join a voice channel, run `/join-channel`, then `/level-test`. After the test I'll build a 4-week plan for you."
         : `🗺️ **${target.displayName}** hasn't taken the level test yet.`,
-    );
+    });
     return;
   }
 
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: replyFlags(interaction.guildId) });
   let steps = getRoadmap(target.id);
   // The test was done but building the plan failed earlier → try again now.
   if (steps.length === 0) {

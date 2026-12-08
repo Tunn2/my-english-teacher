@@ -21,7 +21,7 @@ import {
   vocab,
   youtube,
 } from "./commands/index.ts";
-import { sessions, summaryEmbeds } from "./voice/session.ts";
+import { deliverSummaries, sessions } from "./voice/session.ts";
 
 const commands = new Collection<string, any>();
 commands.set(test.data.name, test);
@@ -84,12 +84,7 @@ client.on(Events.VoiceStateUpdate, async (oldState) => {
 
   try {
     const results = await session.stop();
-    if (results.length > 0) {
-      await session.textChannel?.send({
-        content: "👋 Everyone left, so I ended the session. Here's how everyone did:",
-        embeds: summaryEmbeds(results),
-      });
-    }
+    await deliverSummaries(session, results, "👋 Everyone left, so I ended the session. Here's how everyone did:");
   } catch (err) {
     console.error("Auto-ending session failed:", err);
   }

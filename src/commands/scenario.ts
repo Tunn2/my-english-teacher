@@ -4,7 +4,7 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import { findScenario, SCENARIOS } from "../ai/scenarios.ts";
-import { sessions } from "../voice/session.ts";
+import { replyFlags, sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("scenario")
@@ -36,7 +36,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
       await interaction.reply({ content: "No role-play is running.", flags: MessageFlags.Ephemeral });
       return;
     }
-    await interaction.reply("⏹ Ending the role-play. Useful phrases are coming up…");
+    await interaction.reply({ content: "⏹ Ending the role-play. Useful phrases are coming up…", flags: replyFlags(interaction.guildId) });
     session.setScenario(null).catch((err) => console.error("Ending scenario failed:", err));
     return;
   }
@@ -46,7 +46,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     await interaction.reply({ content: "Unknown situation.", flags: MessageFlags.Ephemeral });
     return;
   }
-  await interaction.reply(`🎭 Starting role-play: **${scenario.emoji} ${scenario.name}**`);
+  await interaction.reply({ content: `🎭 Starting role-play: **${scenario.emoji} ${scenario.name}**`, flags: replyFlags(interaction.guildId) });
   session.setScenario(scenario).catch((err) => console.error("Starting scenario failed:", err));
 };
 

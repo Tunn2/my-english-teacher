@@ -3,7 +3,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
-import { sessions } from "../voice/session.ts";
+import { replyFlags, sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("quiz")
@@ -28,7 +28,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   }
 
   const count = interaction.options.getInteger("questions") ?? 5;
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: replyFlags(interaction.guildId) });
   const { message } = await session.startQuiz(interaction.user.id, count);
   await interaction.editReply(message);
 };

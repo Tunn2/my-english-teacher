@@ -4,7 +4,7 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 import { getVoiceConnection } from "@discordjs/voice";
-import { sessions, summaryEmbeds } from "../voice/session.ts";
+import { deliverSummaries, replyFlags, sessions, summaryEmbeds } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("leave")
@@ -22,8 +22,15 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     return;
   }
 
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: replyFlags(guildId) });
   const results = await session.stop();
+
+  if (session.isPrivate) {
+    // Each person gets only their own summary, by DM.
+    await deliverSummaries(session, results, "");
+    await interaction.editReply("👋 Session ended. Everyone's summary was sent to their DMs.");
+    return;
+  }
   await interaction.editReply({
     content:
       results.length > 0

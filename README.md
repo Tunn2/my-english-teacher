@@ -65,6 +65,9 @@ voice. It's free, needs no API keys, and conversations never leave your computer
   starts talking quickly.
 - **Robust listening.** Loudness check, voice-activity detection and a
   hallucination filter stop background noise from turning into made-up words.
+- **Private sessions.** `/join-channel private:True` posts nothing in the server
+  chat. Each person gets their own transcript, corrections and results by DM,
+  and command replies are only visible to the person who ran them.
 - **Privacy.** Data stays in a local SQLite file, and `/forget-me` deletes
   everything about you.
 
@@ -72,7 +75,7 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 
 | Command | What it does |
 |---|---|
-| `/join-channel [channel] [mode] [scenario]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play |
+| `/join-channel [channel] [mode] [scenario] [private]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play. `private: True` keeps the conversation out of the chat (see below) |
 | `/mode friend\|teacher` | Switch persona mid-session |
 | `/scenario <situation>\|off` | Start a role-play, or end it and get useful phrases |
 | `/level-test` | Spoken placement test (about 10 min): your level, strengths, weak points, and a 4-week roadmap |
@@ -234,6 +237,22 @@ build.ts                      Registers slash commands with Discord
 - **Your Mac must stay awake** while you practise.
 
 ## Privacy
+
+**Private sessions.** Use `/join-channel private:True` when you don't want the
+conversation in the server chat:
+
+- Your lines, the tutor's replies, corrections and saved words go **only to you**,
+  by DM. In a group, everyone only sees their own.
+- General messages (greeting, role-play intro, useful phrases) go to everyone in
+  the session by DM.
+- Quiz, level-test and roadmap results go to the person who took them.
+- Replies to `/quiz`, `/learn`, `/progress`, `/leave` and so on are only visible
+  to the person who ran them.
+- If someone has DMs turned off, the bot posts one short notice in the channel
+  (with nothing from the conversation) explaining how to allow DMs.
+
+The bot still hears everything in the voice channel and still saves your
+progress locally. "Private" is about what is shown in Discord.
 
 Everything you say is transcribed and stored locally in `data/tutor.db`, so the
 tutor can track progress and remember people. Nothing is sent to external

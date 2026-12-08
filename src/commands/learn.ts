@@ -6,7 +6,7 @@ import {
 import { learnWords } from "../ai/ai.ts";
 import { addVocab, allPhrases, completeStep, getUser, nextStep, upsertUser } from "../db/store.ts";
 import { stepAction } from "../voice/roadmap.ts";
-import { sessions } from "../voice/session.ts";
+import { replyFlags, sessions } from "../voice/session.ts";
 
 export const data = new SlashCommandBuilder()
   .setName("learn")
@@ -31,7 +31,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   const topic = interaction.options.getString("topic", true).trim();
   const count = interaction.options.getInteger("words") ?? 5;
   const user = interaction.user;
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: replyFlags(interaction.guildId) });
 
   const name =
     (interaction.member && "displayName" in interaction.member

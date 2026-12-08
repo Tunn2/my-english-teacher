@@ -3,6 +3,7 @@ import {
   EmbedBuilder,
   SlashCommandBuilder,
 } from "discord.js";
+import { replyFlags } from "../voice/session.ts";
 import { getProgress, getUser } from "../db/store.ts";
 
 export const data = new SlashCommandBuilder()
@@ -24,9 +25,11 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   const p = getProgress(target.id);
 
   if (!user || p.sentences === 0) {
-    await interaction.reply(
+    await interaction.reply({
+      flags: replyFlags(interaction.guildId),
+      content:
       `No practice saved for **${target.displayName}** yet. Join a voice channel and run /join-channel to start!`,
-    );
+    });
     return;
   }
 
@@ -58,7 +61,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
     });
   }
 
-  await interaction.reply({ embeds: [embed] });
+  await interaction.reply({ embeds: [embed], flags: replyFlags(interaction.guildId) });
 };
 
 export default { data, execute };

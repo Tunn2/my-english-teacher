@@ -3,6 +3,7 @@ import {
   EmbedBuilder,
   SlashCommandBuilder,
 } from "discord.js";
+import { replyFlags } from "../voice/session.ts";
 import { listVocab, MASTERED_BOX, vocabStats } from "../db/store.ts";
 
 export const data = new SlashCommandBuilder()
@@ -19,9 +20,11 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
   const target = interaction.options.getUser("user") ?? interaction.user;
   const stats = vocabStats(target.id);
   if (stats.total === 0) {
-    await interaction.reply(
+    await interaction.reply({
+      flags: replyFlags(interaction.guildId),
+      content:
       `📒 **${target.displayName}**'s notebook is empty. Keep talking with the tutor and useful words will be saved here automatically!`,
-    );
+    });
     return;
   }
 
@@ -44,7 +47,7 @@ export const execute = async (interaction: ChatInputCommandInteraction) => {
       text: `${stats.total} words · ${stats.mastered} mastered · ${stats.due} to review today — use /quiz to practise`,
     });
 
-  await interaction.reply({ embeds: [embed] });
+  await interaction.reply({ embeds: [embed], flags: replyFlags(interaction.guildId) });
 };
 
 export default { data, execute };
