@@ -50,7 +50,15 @@ export const data = new SlashCommandBuilder()
 export const execute = async (interaction: ChatInputCommandInteraction) => {
   const guild = interaction.guild;
   if (!guild) {
-    await interaction.reply("This command can only be used in a server.");
+    await interaction.reply({
+      content: interaction.guildId
+        ? // The command was run in a server, but the bot isn't a member there (the app was
+          // added to someone's account with "Add to My Apps", not to the server).
+          "I'm not a member of this server yet, so I can't join its voice channels. " +
+          "Ask a server admin to add me with **Add to Server** (the bot invite link), then try again."
+        : "This command only works in a server. Voice chat isn't available in DMs.",
+      flags: MessageFlags.Ephemeral,
+    });
     return;
   }
 
