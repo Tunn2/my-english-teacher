@@ -6,3 +6,5 @@ export { default as leave } from "./leave.ts";
 export { default as progress } from "./progress.ts";
 export { default as forgetMe } from "./forget-me.ts";
 export { default as scenario } from "./scenario.ts";
+export { default as vocab } from "./vocab.ts";
+export { default as quiz } from "./quiz.ts";

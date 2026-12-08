@@ -5,8 +5,10 @@ import {
   type Mode,
   PROFILE_PROMPT,
   phrasesPrompt,
+  QUIZ_GRADE_PROMPT,
   SUMMARY_PROMPT,
   systemPrompt,
+  vocabPrompt,
 } from "./prompts.ts";
 import type { Scenario } from "./scenarios.ts";
 import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
@@ -114,6 +116,39 @@ export async function chat(
   };
 }
 
+/**
+ * Words worth saving to the learner's notebook from one thing they said
+ * (a word they described but didn't know, or a wrong word form).
+ */
+export async function extractVocab(learnerText: string): Promise<VocabItem[]> {
+  const { json } = await chatJson(
+    [
+      { role: "system", content: vocabPrompt() },
+      { role: "user", content: `Learner said: "${learnerText}"` },
+    ],
+    0.2,
+  );
+  if (!Array.isArray(json?.vocab)) return [];
+  const said = ` ${words(learnerText).join(" ")} `;
+  return json.vocab
+    .map((v: any) => ({
+      phrase: str(v?.phrase),
+      meaning_en: str(v?.meaning_en),
+      meaning_native: str(v?.meaning_native),
+      example: str(v?.example),
+    }))
+    .filter(
+      (v: VocabItem) =>
+        v.phrase &&
+        v.meaning_en &&
+        v.phrase.length <= 40 &&
+        // They already used this exact word/phrase, so they know it ("give").
+        !said.includes(` ${words(v.phrase).join(" ")} `),
+    )
+    .slice(0, 2);
+}
+
+/** A useful phrase from a role-play; same shape as a notebook word. */
 export type Phrase = VocabItem;
 
 /** Remove blanks the model sometimes adds: "It's been [time period]" → "It's been", "I've been feeling..." → "I've been feeling". */
@@ -155,8 +190,73 @@ export async function scenarioPhrases(scenario: Scenario, learnerLines: string[]
   return toVocabItems(json?.phrases, 8);
 }
 
+export type QuizKind = "recall" | "use";
+
 const words = (t: string) =>
   t.toLowerCase().replace(/[^a-z' ]/g, " ").split(/\s+/).filter(Boolean);
+
+/** Edit distance, for tolerating speech-recognition misspellings ("nervus"). */
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+/** Same word, allowing small misspellings and endings (nervous ≈ nervus, nervously). */
+function sameWord(heard: string, target: string): boolean {
+  if (heard === target) return true;
+  if (target.length >= 4 && heard.startsWith(target)) return true; // nervously, looked
+  return editDistance(heard, target) <= Math.max(1, Math.floor(target.length / 4));
+}
+
+/** Did the learner say the target word/phrase (in order, tolerating ASR slips)? */
+export function saidTarget(answer: string, target: string): boolean {
+  const a = words(answer);
+  const t = words(target);
+  if (t.length === 0) return false;
+  for (let i = 0; i + t.length <= a.length; i++) {
+    if (t.every((w, k) => sameWord(a[i + k], w))) return true;
+  }
+  return false;
+}
+
+/** Grade a spoken quiz answer. */
+export async function gradeQuizAnswer(
+  kind: QuizKind,
+  target: string,
+  meaning: string,
+  answer: string,
+): Promise<{ correct: boolean; feedback: string }> {
+  // If the target was clearly said (and, for "use", inside a real sentence),
+  // it's correct; the model only writes friendly feedback / a grammar tip.
+  const said = saidTarget(answer, target) && (kind === "recall" || words(answer).length >= 3);
+  const { json } = await chatJson(
+    [
+      { role: "system", content: QUIZ_GRADE_PROMPT },
+      {
+        role: "user",
+        content:
+          `Question type: ${kind}\nTarget word/phrase: "${target}"\nMeaning: ${meaning}\nLearner's spoken answer: "${answer}"` +
+          (said
+            ? `\nThe answer IS CORRECT (the target was used). Set "correct": true. Praise briefly; if the sentence has a grammar slip, give the corrected sentence as a tip.`
+            : ""),
+      },
+    ],
+    0,
+  );
+  return {
+    correct: said || json?.correct === true,
+    feedback: str(json?.feedback) || (json?.correct ? "Correct, well done!" : `The answer was: ${target}.`),
+  };
+}
 
 /** Voice engine when AUDIO_PROVIDER=local: "kokoro" (natural, default) or "say" (macOS). */
 const useKokoro = () => (process.env.TTS_ENGINE ?? "kokoro") === "kokoro";

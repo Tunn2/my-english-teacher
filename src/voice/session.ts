@@ -10,6 +10,7 @@ import {
 import { EmbedBuilder, type Guild, type SendableChannels } from "discord.js";
 import {
   chat,
+  extractVocab,
   scenarioPhrases,
   speak,
   summarize,
@@ -18,12 +19,14 @@ import {
   warmUp,
   type Correction,
   type Turn,
+  type VocabItem,
 } from "../ai/ai.ts";
 import { greeting, peopleBlock, type Mode } from "../ai/prompts.ts";
 import type { Scenario } from "../ai/scenarios.ts";
 import * as store from "../db/store.ts";
 import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
 import { matchVoiceCommand } from "./commands.ts";
+import { QuizRun } from "./quiz.ts";
 
 const MIN_UTTERANCE_SECONDS = 0.6;
 const SILENCE_END_MS = 1000;
@@ -65,6 +68,9 @@ export class TutorSession {
   private scenario: Scenario | null = null;
   /** What learners said during the current role-play (for the useful-phrases list). */
   private scenarioLines: string[] = [];
+  /** Who spoke during the current role-play (they get its useful phrases in their notebook). */
+  private scenarioSpeakers = new Set<string>();
+  private quiz: QuizRun | null = null;
 
   constructor(opts: {
     guild: Guild;
@@ -99,6 +105,10 @@ export class TutorSession {
     return this.scenario;
   }
 
+  get quizRunning() {
+    return this.quiz !== null;
+  }
+
   /** Greet everyone (or open the role-play if one was chosen at join). */
   start(scenario: Scenario | null = null): Promise<void> {
     warmUp().catch((err) => console.error("LLM warm-up failed:", err));
@@ -124,6 +134,7 @@ export class TutorSession {
 
       this.scenario = next;
       this.scenarioLines = [];
+      this.scenarioSpeakers.clear();
       // A fresh scene: don't let the previous chat leak into the character.
       this.history = [];
 
@@ -148,6 +159,13 @@ export class TutorSession {
       const phrases = await scenarioPhrases(sc, this.scenarioLines);
       if (phrases.length === 0) return;
 
+      // Save the phrases to the notebook of everyone who took part, so /quiz brings them back.
+      const savedFor: string[] = [];
+      for (const userId of this.scenarioSpeakers) {
+        const added = phrases.filter((p) => store.addVocab(userId, p)).length;
+        if (added) savedFor.push(this.participants.get(userId)?.name ?? "someone");
+      }
+
       const embed = new EmbedBuilder()
         .setTitle(`💬 Useful phrases: ${sc.emoji} ${sc.name}`)
         .setColor(0x9b59b6)
@@ -162,10 +180,68 @@ export class TutorSession {
             .join("\n")
             .slice(0, 4000),
         );
+      if (savedFor.length) {
+        embed.setFooter({ text: `📒 Saved to the notebook of ${savedFor.join(", ")}. Practise them with /quiz.` });
+      }
       await this.send({ embeds: [embed] });
     } catch (err) {
       console.error("Failed to make useful phrases:", err);
     }
+  }
+
+  // ---- quiz -------------------------------------------------------------------
+
+  /** Start a spoken vocabulary quiz for one person. Returns a message for the command reply. */
+  async startQuiz(userId: string, count: number): Promise<{ ok: boolean; message: string }> {
+    if (this.quiz) return { ok: false, message: "A quiz is already running." };
+    const words = store.pickQuizVocab(userId, count);
+    const person = await this.participant(userId);
+    if (words.length === 0) {
+      return {
+        ok: false,
+        message: `📒 ${person.name}, your notebook is empty. Keep talking and I'll collect useful words for you!`,
+      };
+    }
+    this.quiz = new QuizRun(userId, person.name, words);
+    const quiz = this.quiz;
+    this.enqueue(async () => {
+      const line = `Quiz time, ${person.name}! ${quiz.question()}`;
+      await this.post(`🧩 **Quiz for ${person.name}:** ${quiz.total} question(s). Answer out loud! Say "stop the quiz" to end early.\n**Q1:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`);
+      this.lastSpoken = line;
+      await this.say(line);
+    });
+    return { ok: true, message: `🧩 Starting a ${words.length}-question quiz for ${person.name}. Listen!` };
+  }
+
+  private async handleQuizAnswer(quiz: QuizRun, person: Participant, text: string) {
+    const { correct, feedback, item } = await quiz.answer(text);
+    await this.post(
+      `${correct ? "✅" : "❌"} **${item.phrase}**: ${feedback}` +
+        (quiz.done ? "" : `\n**Q${quiz.results.length + 1}:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`),
+    );
+    if (!quiz.done) {
+      await this.say(`${feedback} ${quiz.question()}`);
+      return;
+    }
+    await this.finishQuiz(quiz, feedback);
+  }
+
+  private async finishQuiz(quiz: QuizRun, lead = "") {
+    this.quiz = null;
+    await this.send({
+      embeds: [
+        new EmbedBuilder()
+          .setTitle(`🧩 Quiz result for ${quiz.userName}: ${quiz.score}/${quiz.results.length}`)
+          .setColor(0x1abc9c)
+          .setDescription(
+            quiz.results.map((r) => `${r.correct ? "✅" : "❌"} ${r.phrase}`).join("\n") ||
+              "No questions answered.",
+          ),
+      ],
+    });
+    const line = quiz.results.length ? quiz.finalLine() : `Okay, quiz stopped. Let's keep talking!`;
+    this.remember(null, line);
+    await this.say(lead ? `${lead} ${line}` : line);
   }
 
   // ---- session end ------------------------------------------------------------
@@ -185,6 +261,7 @@ export class TutorSession {
     this.connection.destroy();
     sessions.delete(this.guild.id);
     store.endSession(this.sessionId);
+    this.quiz = null;
     if (this.scenario) await this.postScenarioPhrases();
 
     const results: PersonSummary[] = [];
@@ -225,6 +302,8 @@ export class TutorSession {
     if (this.listening.has(userId)) return;
     // While the tutor is transcribing/thinking, ignore new speech (simple turn-taking).
     if (this.phase === "thinking") return;
+    // During a quiz, only the person being quizzed is listened to.
+    if (this.quiz && userId !== this.quiz.userId) return;
 
     this.listening.add(userId);
     const startedWhileSpeaking = this.phase === "speaking";
@@ -288,6 +367,7 @@ export class TutorSession {
 
     // 1) Spoken requests the bot handles itself (no language model needed).
     const command = matchVoiceCommand(text);
+    if (command === "stop-quiz" && this.quiz) return this.finishQuiz(this.quiz);
     if (command === "repeat" && this.lastSpoken) {
       await this.post("🔁 _Repeating…_");
       return this.say(this.lastSpoken);
@@ -303,9 +383,13 @@ export class TutorSession {
       return this.say("Sure, back to normal speed.", false);
     }
 
-    // 2) Normal conversation (or role-play).
+    // 2) Quiz answers.
+    if (this.quiz && this.quiz.userId === userId) return this.handleQuizAnswer(this.quiz, person, text);
+
+    // 3) Normal conversation (or role-play).
     if (this.scenario) {
       this.scenarioLines.push(text);
+      this.scenarioSpeakers.add(userId);
     }
     this.history.push({ role: "user", content: `[${person.name}]: ${text}` });
     this.history = this.history.slice(-MAX_HISTORY_TURNS);
@@ -318,7 +402,19 @@ export class TutorSession {
     store.addCorrections(this.sessionId, userId, corrections);
 
     await this.post(`🤖 **Tutor:** ${reply}`, corrections, person.name);
+    // Collect notebook words in the background (posted when ready; never delays the conversation).
+    void this.collectVocab(person, text);
     await this.say(reply);
+  }
+
+  private async collectVocab(person: Participant, text: string) {
+    if (this.stopping) return;
+    try {
+      const saved = (await extractVocab(text)).filter((v) => store.addVocab(person.id, v));
+      if (saved.length) await this.post(vocabLines(person.name, saved).trim());
+    } catch (err) {
+      console.error("Collecting vocabulary failed:", err);
+    }
   }
 
   /** Add a tutor line to the conversation history and the database. */
@@ -373,6 +469,17 @@ export class TutorSession {
         : [];
     await this.send({ content: content.slice(0, 2000), embeds });
   }
+}
+
+/** "📒 Saved to Tunn's notebook: nervous — worried or a bit scared (lo lắng)" */
+function vocabLines(name: string, saved: VocabItem[]): string {
+  if (saved.length === 0) return "";
+  return (
+    `\n📒 _Saved to ${name}'s notebook:_ ` +
+    saved
+      .map((v) => `**${v.phrase}** — ${v.meaning_en}${v.meaning_native ? ` (${v.meaning_native})` : ""}`)
+      .join(" · ")
+  );
 }
 
 /** Format per-person summaries as Discord embeds (max 10 per message). */

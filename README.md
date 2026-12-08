@@ -36,7 +36,15 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 - **Role-play scenarios.** `/scenario` starts a situation where the tutor plays
   a character: job interview, café, doctor, hotel, small talk, returning an
   item, asking for directions, or booking a table. When it ends you get a list
-  of useful phrases, with translations.
+  of useful phrases, with translations, saved to the notebook of everyone who
+  took part.
+- **Vocabulary notebook.** Words you were missing or used wrongly (for example
+  "the place where you borrow books" gives "library", and "I was very worry"
+  gives "worried") are saved automatically per person, with a simple English
+  meaning and a translation into your language.
+- **Spoken quiz.** `/quiz` tests your notebook words out loud and is forgiving
+  of speech-recognition slips. It uses spaced repetition (Leitner boxes), so
+  words you miss come back sooner and words you know come back later.
 - **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
   per 10 sentences, and recent corrections.
 - **Per-person summary** when the session ends.
@@ -54,6 +62,8 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/join-channel [channel] [mode] [scenario]` | Join your voice channel and start a session (`friend` or `teacher`, default `friend`), optionally straight into a role-play |
 | `/mode friend\|teacher` | Switch persona mid-session |
 | `/scenario <situation>\|off` | Start a role-play, or end it and get useful phrases |
+| `/vocab [user]` | Show your vocabulary notebook (or a friend's) |
+| `/quiz [questions]` | Spoken quiz on your notebook words (default 5 questions) |
 | `/leave` | End the session and post a summary for each person |
 | `/progress [user]` | Show your progress (or a friend's) |
 | `/forget-me` | Delete everything saved about you |
@@ -65,6 +75,7 @@ You can also just **say** these while talking:
 | "Say that again", "Sorry?", "Pardon?", "Repeat please" | The tutor repeats its last answer |
 | "Slower please", "Too fast", "Slow down" | It repeats the answer slower and stays slower for the session |
 | "Normal speed", "Faster please" | Back to normal speed |
+| "Stop the quiz" | Ends a running quiz early |
 
 The session also ends by itself when everyone leaves the voice channel.
 
@@ -160,7 +171,7 @@ Everything is optional except the Discord settings. Set these in `.env`.
 | `WHISPER_BIN` | `whisper-cli` | Path to the whisper.cpp binary |
 | `DEBUG_AUDIO` | off | `1` saves what the bot heard to `data/debug-audio/`. This records everyone's voice, so use it only for troubleshooting. |
 | **Learning** | | |
-| `NATIVE_LANGUAGE` | `Vietnamese` | Language for useful-phrase translations |
+| `NATIVE_LANGUAGE` | `Vietnamese` | Language for vocabulary meanings and useful-phrase translations |
 | **Other** | | |
 | `TUTOR_DB` | `data/tutor.db` | Where conversations and progress are stored |
 | `AUDIO_PROVIDER` | `local` | `openai` uses OpenAI's cloud speech instead (needs `OPENAI_API_KEY`, plus optional `OPENAI_STT_MODEL`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`) |
@@ -173,14 +184,15 @@ src/
 ├── commands/                 Slash commands (join-channel, mode, leave, progress, forget-me)
 ├── voice/
 │   ├── session.ts            One tutoring session: turn queue, barge-in, role-play, saving, summaries
-│   ├── commands.ts           Spoken requests ("say that again", "slower please")
+│   ├── commands.ts           Spoken requests ("say that again", "slower please", "stop the quiz")
+│   ├── quiz.ts               One spoken vocabulary quiz
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), role-play phrases, memory notes, summaries
+│   ├── ai.ts                 Replies (LLM), vocabulary, quiz grading, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
-└── db/store.ts               SQLite storage: users, sessions, messages, corrections
+└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary
 build.ts                      Registers slash commands with Discord
 ```
 
@@ -189,6 +201,7 @@ build.ts                      Registers slash commands with Discord
 - **Take turns.** The bot handles one speaker at a time. While it's *thinking*,
   new speech is ignored. While it's *talking*, you can interrupt it, but about
   0.4 s of real speech is needed, so coughs and "mm-hmm" don't stop it.
+- **During a quiz, only the person being quizzed is listened to.**
 - **Expect a reply about 5–7 s after you stop talking.** Most of that time is
   the language model.
 - **A lone "Thank you." is ignored** because it's Whisper's most common

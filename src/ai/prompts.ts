@@ -2,7 +2,7 @@ import type { Scenario } from "./scenarios.ts";
 
 export type Mode = "friend" | "teacher";
 
-/** Language used to translate useful phrases. */
+/** Language used to translate vocabulary meanings and useful phrases. */
 export const nativeLanguage = () => process.env.NATIVE_LANGUAGE ?? "Vietnamese";
 
 export const MODES: Mode[] = ["friend", "teacher"];
@@ -60,6 +60,14 @@ Each phrase must be a SHORT, COMPLETE chunk of 2 to 7 words that the learner can
 Respond with JSON: {"phrases": [{"phrase": string, "meaning_en": string, "meaning_native": string, "example": string}]}
 "meaning_en": short simple English explanation of what it means or when to use it. "meaning_native": the meaning in ${nativeLanguage()}. "example": one short natural sentence using it.`;
 
+/** Grade a spoken quiz answer. Returns JSON. */
+export const QUIZ_GRADE_PROMPT = `You grade a learner's SPOKEN answer in an English vocabulary quiz. The answer comes from speech recognition, so ignore spelling, punctuation and small transcription glitches (e.g. "nervus" for "nervous"); also accept close forms (nervously, plural, past tense).
+Question types:
+- "recall": the learner hears a definition and must say the target word/phrase. Correct if they clearly said it (alone or in a sentence).
+- "use": the learner must say a sentence using the target word/phrase. Correct if the sentence uses it with a sensible meaning (small grammar mistakes elsewhere are fine).
+Respond with JSON: {"correct": boolean, "feedback": string}
+"feedback" is ONE short spoken sentence (max ~20 words), friendly; if wrong, include the right answer or a better example. No markdown.`;
+
 export const greeting = (mode: Mode) =>
   mode === "teacher"
     ? "Hello! I'm your English teacher. Let's practise speaking. Tell me, what did you do today?"
@@ -91,4 +99,13 @@ Rules:
 - Refer to the learner by the name you are given. Don't guess their gender; use "they" or their name.
 - Keep useful old facts, drop outdated ones. If you know little, write little.
 Output only the notes.`;
+
+/** Pick notebook-worthy words from one learner sentence. Returns JSON. */
+export const vocabPrompt = () => `You build a vocabulary notebook for an English learner whose native language is ${nativeLanguage()}.
+Look at what the learner just said (from speech recognition). Pick 0-2 English words or short phrases that are MOST worth learning. Check in this order:
+1. DESCRIBED A WORD THEY DO NOT KNOW: if they used a long description instead of a simple noun ("the place where you borrow books", "the money my boss adds to my salary", "the thing you use to cut paper"), give the missing word ("library", "a raise", "scissors"). This is the most valuable case, look for it carefully.
+2. WRONG WORD: they used a wrong word or the wrong word form ("I was very worry" gives "worried"; "the movie was bored" gives "boring"; "I make a photo" gives "take a photo").
+3. Otherwise return nothing.
+NEVER pick: verb tenses or conjugations (went, gave, has been: those are grammar), basic words (go, like, friend, very, happy), fillers or phrases like "a little bit", "coming up".
+Respond with JSON: {"vocab": [{"phrase": string, "meaning_en": string (short simple definition), "meaning_native": string (meaning in ${nativeLanguage()}), "example": string (one short natural sentence)}]}. Use {"vocab": []} if nothing fits.`;
 

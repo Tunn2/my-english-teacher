@@ -3,7 +3,7 @@
  * Patterns are deliberately strict (whole short utterance), so normal sentences
  * like "I walk slower than my brother" never trigger them.
  */
-export type VoiceCommand = "repeat" | "slower" | "normal-speed";
+export type VoiceCommand = "repeat" | "slower" | "normal-speed" | "stop-quiz";
 
 const clean = (text: string) =>
   text
@@ -18,6 +18,10 @@ const POST = String.raw`(?:\s+(?:please|again|for me|a bit|a little|a little bit
 const re = (core: string) => new RegExp(PRE + core + POST);
 
 const PATTERNS: [VoiceCommand, RegExp[]][] = [
+  [
+    "stop-quiz",
+    [re(String.raw`(?:stop|end|finish|quit|cancel)(?: the)? quiz`), re(String.raw`no more quiz(?:zes)?`)],
+  ],
   [
     "slower",
     [

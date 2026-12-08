@@ -56,6 +56,22 @@ function open(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS corrections_by_user ON corrections(user_id, session_id);
 
+    -- Per-person vocabulary notebook, reviewed with Leitner boxes (1–5).
+    CREATE TABLE IF NOT EXISTS vocab (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id         TEXT NOT NULL,
+      phrase          TEXT NOT NULL COLLATE NOCASE,
+      meaning_en      TEXT NOT NULL,
+      meaning_native  TEXT NOT NULL DEFAULT '',
+      example         TEXT NOT NULL DEFAULT '',
+      box             INTEGER NOT NULL DEFAULT 1,
+      due_at          TEXT NOT NULL DEFAULT (datetime('now')),
+      correct         INTEGER NOT NULL DEFAULT 0,
+      wrong           INTEGER NOT NULL DEFAULT 0,
+      created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (user_id, phrase)
+    );
+
   `);
   return db;
 }
@@ -98,6 +114,7 @@ export function forgetUser(id: string): boolean {
     // Shared sessions: remove only this person's own lines and corrections.
     d.prepare("DELETE FROM messages WHERE user_id = ?").run(id);
     d.prepare("DELETE FROM corrections WHERE user_id = ?").run(id);
+    d.prepare("DELETE FROM vocab WHERE user_id = ?").run(id);
     const existed = d.prepare("DELETE FROM users WHERE id = ?").run(id).changes > 0;
     d.exec("COMMIT");
     return existed;
@@ -200,5 +217,79 @@ export function getProgress(userId: string): Progress {
     lastSession,
     recent,
   };
+}
+
+// ---- vocabulary notebook --------------------------------------------------
+
+export type Vocab = {
+  id: number;
+  phrase: string;
+  meaning_en: string;
+  meaning_native: string;
+  example: string;
+  box: number;
+  correct: number;
+  wrong: number;
+};
+
+/** Days until the next review after landing in each box (index = box). */
+const BOX_INTERVAL_DAYS = [0, 0, 1, 3, 7, 14];
+export const MASTERED_BOX = 5;
+
+/** Save a word for a person. Returns false if they already have it. */
+export function addVocab(
+  userId: string,
+  v: { phrase: string; meaning_en: string; meaning_native: string; example: string },
+): boolean {
+  const result = open()
+    .prepare(
+      `INSERT INTO vocab (user_id, phrase, meaning_en, meaning_native, example)
+       VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, phrase) DO NOTHING`,
+    )
+    .run(userId, v.phrase.trim(), v.meaning_en, v.meaning_native, v.example);
+  return result.changes > 0;
+}
+
+const VOCAB_COLS = "id, phrase, meaning_en, meaning_native, example, box, correct, wrong";
+
+export function listVocab(userId: string, limit = 15): Vocab[] {
+  return open()
+    .prepare(`SELECT ${VOCAB_COLS} FROM vocab WHERE user_id = ? ORDER BY id DESC LIMIT ?`)
+    .all(userId, limit) as unknown as Vocab[];
+}
+
+export function vocabStats(userId: string): { total: number; mastered: number; due: number } {
+  const row = open()
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(box >= ?) AS mastered,
+              SUM(due_at <= datetime('now')) AS due
+       FROM vocab WHERE user_id = ?`,
+    )
+    .get(MASTERED_BOX, userId) as any;
+  return { total: Number(row.total), mastered: Number(row.mastered ?? 0), due: Number(row.due ?? 0) };
+}
+
+/** Pick words to quiz: due words first (lowest box first), then the most-missed ones. */
+export function pickQuizVocab(userId: string, n: number): Vocab[] {
+  return open()
+    .prepare(
+      `SELECT ${VOCAB_COLS} FROM vocab WHERE user_id = ?
+       ORDER BY (due_at <= datetime('now')) DESC, box ASC, (wrong - correct) DESC, RANDOM()
+       LIMIT ?`,
+    )
+    .all(userId, n) as unknown as Vocab[];
+}
+
+/** Move a word up a box when answered correctly, back to box 1 when wrong. */
+export function recordQuizResult(vocabId: number, correct: boolean): void {
+  const d = open();
+  const row = d.prepare("SELECT box FROM vocab WHERE id = ?").get(vocabId) as any;
+  if (!row) return;
+  const box = correct ? Math.min(MASTERED_BOX, Number(row.box) + 1) : 1;
+  d.prepare(
+    `UPDATE vocab SET box = ?, due_at = datetime('now', ?),
+       correct = correct + ?, wrong = wrong + ? WHERE id = ?`,
+  ).run(box, `+${BOX_INTERVAL_DAYS[box]} days`, correct ? 1 : 0, correct ? 0 : 1, vocabId);
 }
 

@@ -12,8 +12,10 @@ import {
   leave,
   mode,
   progress,
+  quiz,
   scenario,
   test,
+  vocab,
   youtube,
 } from "./commands/index.ts";
 import { sessions, summaryEmbeds } from "./voice/session.ts";
@@ -27,6 +29,8 @@ commands.set(leave.data.name, leave);
 commands.set(progress.data.name, progress);
 commands.set(forgetMe.data.name, forgetMe);
 commands.set(scenario.data.name, scenario);
+commands.set(vocab.data.name, vocab);
+commands.set(quiz.data.name, quiz);
 
 const client = new Client({
   intents: [
