@@ -1,14 +1,16 @@
 import { gradeQuizAnswer, type QuizKind } from "../ai/ai.ts";
 import { recordQuizResult, type Vocab } from "../db/store.ts";
+import type { Exercise, ExerciseReply, ExerciseResult } from "./exercise.ts";
 
 type Item = { vocab: Vocab; kind: QuizKind };
-export type QuizResult = { phrase: string; correct: boolean };
 
 /** One spoken vocabulary quiz for one person. */
-export class QuizRun {
+export class QuizRun implements Exercise {
+  readonly kind = "quiz";
+  readonly title = "🧩 Quiz";
   readonly userId: string;
   readonly userName: string;
-  readonly results: QuizResult[] = [];
+  readonly results: ExerciseResult[] = [];
   private readonly items: Item[];
   private index = 0;
 
@@ -34,6 +36,14 @@ export class QuizRun {
     return this.index >= this.items.length;
   }
 
+  intro(): string {
+    return `🧩 **Quiz for ${this.userName}:** ${this.total} question(s). Answer out loud! Say "stop the quiz" to end early.`;
+  }
+
+  questionText(): string {
+    return this.question().replace(/^Question \d+ of \d+\. /, "");
+  }
+
   /** The question to speak for the current item. */
   question(): string {
     const { vocab, kind } = this.items[this.index];
@@ -44,13 +54,13 @@ export class QuizRun {
   }
 
   /** Grade a spoken answer and move to the next item. */
-  async answer(text: string): Promise<{ correct: boolean; feedback: string; item: Vocab }> {
+  async answer(text: string): Promise<ExerciseReply> {
     const { vocab, kind } = this.items[this.index];
     const { correct, feedback } = await gradeQuizAnswer(kind, vocab.phrase, vocab.meaning_en, text);
     recordQuizResult(vocab.id, correct);
-    this.results.push({ phrase: vocab.phrase, correct });
+    this.results.push({ label: vocab.phrase, correct });
     this.index++;
-    return { correct, feedback, item: vocab };
+    return { correct, feedback, post: `${correct ? "✅" : "❌"} **${vocab.phrase}**: ${feedback}` };
   }
 
   /** Spoken closing line. */

@@ -58,6 +58,11 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 - **Spoken quiz.** `/quiz` tests your notebook words out loud and is forgiving
   of speech-recognition slips. It uses spaced repetition (Leitner boxes), so
   words you miss come back sooner and words you know come back later.
+- **Mistake drill.** `/mistakes` turns your own saved corrections into short
+  spoken exercises: fix your old sentence ("I go to school yesterday", how do we
+  say that correctly?) or answer a question using the right form. Mistakes you
+  made several times come first, and a mistake you fix twice won't be asked
+  again.
 - **Progress tracking.** `/progress` shows sessions, sentences spoken, mistakes
   per 10 sentences, and recent corrections.
 - **Per-person summary** when the session ends.
@@ -83,6 +88,7 @@ voice. It's free, needs no API keys, and conversations never leave your computer
 | `/learn <topic> [words]` | Learn 3–8 new words about a topic (default 5). Works without a voice session too |
 | `/vocab [user]` | Show your vocabulary notebook (or a friend's) |
 | `/quiz [questions]` | Spoken quiz on your notebook words (default 5 questions) |
+| `/mistakes [exercises]` | Spoken drill made from your own past mistakes (default 5) |
 | `/leave` | End the session and post a summary for each person |
 | `/progress [user]` | Show your progress (or a friend's) |
 | `/forget-me` | Delete everything saved about you |
@@ -94,7 +100,7 @@ You can also just **say** these while talking:
 | "Say that again", "Sorry?", "Pardon?", "Repeat please" | The tutor repeats its last answer |
 | "Slower please", "Too fast", "Slow down" | It repeats the answer slower and stays slower for the session |
 | "Normal speed", "Faster please" | Back to normal speed |
-| "Stop the quiz" / "Stop the test" | Ends a running quiz or level test early (a test with 3+ answers is still assessed) |
+| "Stop the quiz" / "Stop the test" / "Stop the drill" | Ends a running quiz, level test or drill early (a level test with 3+ answers is still assessed) |
 
 The session also ends by itself when everyone leaves the voice channel.
 
@@ -204,16 +210,18 @@ src/
 ├── voice/
 │   ├── session.ts            One tutoring session: turn queue, barge-in, role-play, saving, summaries
 │   ├── commands.ts           Spoken requests ("say that again", "slower please", "stop the quiz")
+│   ├── exercise.ts           Shared shape of one-person spoken exercises
 │   ├── quiz.ts               One spoken vocabulary quiz
+│   ├── drill.ts              Mistake drill (/mistakes)
 │   ├── placement.ts          Level-test questions (A1 → C1, incl. listening)
 │   ├── roadmap.ts            Level and roadmap cards, "next step" text
 │   └── audio.ts              Discord Opus → PCM decoding, voice meter for interruptions
 ├── ai/
-│   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz grading, phrases, memory notes, summaries
+│   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz and drill grading, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
 │   └── prompts.ts            Friend/teacher personas and memory prompts
-└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps
+└── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps, drill results
 build.ts                      Registers slash commands with Discord
 ```
 
@@ -222,7 +230,7 @@ build.ts                      Registers slash commands with Discord
 - **Take turns.** The bot handles one speaker at a time. While it's *thinking*,
   new speech is ignored. While it's *talking*, you can interrupt it, but about
   0.4 s of real speech is needed, so coughs and "mm-hmm" don't stop it.
-- **During a quiz or level test, only that person is listened to.** In the
+- **During a quiz, drill or level test, only that person is listened to.** In the
   test, you can pause for up to 2 s to think before the bot treats your answer
   as finished.
 - **The level is an estimate by a local AI model,** useful for planning but not

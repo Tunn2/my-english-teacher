@@ -11,6 +11,7 @@ import {
   joinVoiceChannel as joinVoiceChannelCommand,
   learn,
   levelTest,
+  mistakes,
   roadmap,
   leave,
   mode,
@@ -37,6 +38,7 @@ commands.set(quiz.data.name, quiz);
 commands.set(learn.data.name, learn);
 commands.set(levelTest.data.name, levelTest);
 commands.set(roadmap.data.name, roadmap);
+commands.set(mistakes.data.name, mistakes);
 
 const client = new Client({
   intents: [

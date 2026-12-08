@@ -163,3 +163,24 @@ ${active
   .join("\n")}
 Match your English to each person's level. If someone has a current "talk" goal, gently steer the conversation toward it.`;
 };
+
+/** Turn a learner's saved mistakes into spoken drills. Returns JSON. */
+export const DRILL_PROMPT = `You are an English teacher. Below are mistakes one learner made in past conversations (numbered; "said" = what they said, "better" = the correction, "why" = the reason).
+Make short SPOKEN drills that practise the most useful patterns. Group mistakes that are the same pattern (e.g. several past-tense mistakes) into one drill.
+Make EXACTLY the number of drills asked for (fewer only if there are fewer different patterns). Start with mistakes marked "made N×" (made several times), then the others.
+About half the drills must be "use" and half "fix".
+Two drill types:
+- "fix": read a short sentence containing the learner's mistake and ask them to say it correctly. "prompt" = "<wrong sentence>. How do we say that correctly?" (use their own words where possible; keep it under 15 words). "target" = the full corrected sentence.
+- "use": a question whose natural answer needs the correct form, and tell them which form to use. "prompt" e.g. "What did you do last weekend? Use the word 'went'." "target" = the key words they must say (e.g. "went").
+Mix both types. Prompts are read aloud: no quotes around whole sentences, no markdown, no lists.
+"key" = the 2-4 words that MUST appear in a correct answer: the corrected part plus a neighbour word, e.g. "I went", "want to go", "people are", "he doesn't". Never a single short word like "are".
+"tip" = one short simple explanation (max 12 words).
+Respond with JSON: {"drills": [{"ids": number[], "type": "fix" | "use", "prompt": string, "target": string, "key": string, "tip": string}]}`;
+
+/** Grade a spoken mistake-drill answer. Returns JSON. */
+export const DRILL_GRADE_PROMPT = `You grade a learner's SPOKEN answer in a grammar drill. The answer comes from speech recognition, so ignore punctuation and tiny transcription glitches.
+You get the drill, the corrected form that must be used ("key"), and the answer.
+Correct = the answer uses the corrected form properly (other small mistakes are fine). Wrong = they repeated the original mistake or avoided the form.
+Respond with JSON: {"correct": boolean, "feedback": string}
+"feedback" is ONE short spoken sentence (max ~20 words), friendly. If wrong, say the correct sentence. No markdown.`;
+

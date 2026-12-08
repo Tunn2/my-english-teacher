@@ -97,7 +97,12 @@ function open(): DatabaseSync {
       done_at      TEXT
     );
     CREATE INDEX IF NOT EXISTS roadmap_by_user ON roadmap_steps(user_id, week, position);
+
   `);
+  // Older databases: add mistake-drill counters to corrections.
+  const cols = (db.prepare("PRAGMA table_info(corrections)").all() as any[]).map((c) => c.name);
+  if (!cols.includes("drill_ok")) db.exec("ALTER TABLE corrections ADD COLUMN drill_ok INTEGER NOT NULL DEFAULT 0");
+  if (!cols.includes("drill_wrong")) db.exec("ALTER TABLE corrections ADD COLUMN drill_wrong INTEGER NOT NULL DEFAULT 0");
   return db;
 }
 
@@ -441,3 +446,56 @@ export function completeStep(userId: string, kind: StepKind, target?: string): R
   d.prepare("UPDATE roadmap_steps SET done_at = datetime('now') WHERE id = ?").run(step.id);
   return { ...step, done_at: "now" };
 }
+
+// ---- mistake drill (/mistakes) ----------------------------------------------
+
+/** A drill pattern counts as fixed after this many right answers. */
+export const DRILL_MASTERED = 2;
+
+export type DrillCandidate = Correction & { ids: number[]; times: number };
+
+/**
+ * Mistakes worth drilling: not fixed yet, one entry per corrected form
+ * ("better"), the ones made most often and most recently first.
+ */
+export function drillCandidates(userId: string, limit = 40): DrillCandidate[] {
+  const rows = open()
+    .prepare(
+      `SELECT GROUP_CONCAT(id) AS ids, COUNT(*) AS times, MAX(id) AS last,
+              said, better, why
+         FROM corrections
+        WHERE user_id = ? AND drill_ok < ${DRILL_MASTERED}
+        GROUP BY LOWER(better)
+        ORDER BY times DESC, last DESC
+        LIMIT ?`,
+    )
+    .all(userId, limit) as any[];
+  return rows.map((r) => ({
+    ids: String(r.ids).split(",").map(Number),
+    times: Number(r.times),
+    said: r.said,
+    better: r.better,
+    why: r.why,
+  }));
+}
+
+/** Record a drill answer for the corrections it practised. */
+export function recordDrill(ids: number[], correct: boolean): void {
+  if (ids.length === 0) return;
+  const col = correct ? "drill_ok" : "drill_wrong";
+  open()
+    .prepare(`UPDATE corrections SET ${col} = ${col} + 1 WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .run(...ids);
+}
+
+/** How many different mistakes someone has fixed in drills. */
+export function fixedMistakes(userId: string): number {
+  const row = open()
+    .prepare(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM corrections WHERE user_id = ?
+         GROUP BY LOWER(better) HAVING MAX(drill_ok) >= ${DRILL_MASTERED})`,
+    )
+    .get(userId) as any;
+  return Number(row?.n ?? 0);
+}
+

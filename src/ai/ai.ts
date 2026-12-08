@@ -5,6 +5,8 @@ import {
   type Mode,
   PROFILE_PROMPT,
   ASSESS_PROMPT,
+  DRILL_GRADE_PROMPT,
+  DRILL_PROMPT,
   learnPrompt,
   roadmapPrompt,
   phrasesPrompt,
@@ -14,7 +16,7 @@ import {
   vocabPrompt,
 } from "./prompts.ts";
 import { SCENARIOS, type Scenario } from "./scenarios.ts";
-import type { Assessment, NewWeek, StepKind } from "../db/store.ts";
+import type { Assessment, DrillCandidate, NewWeek, StepKind } from "../db/store.ts";
 import type { PlacementAnswer } from "../voice/placement.ts";
 import { loadKokoro, speakKokoro, speakLocal, transcribeLocal } from "./local-audio.ts";
 import { pcmToWav } from "../voice/audio.ts";
@@ -448,3 +450,57 @@ export async function buildRoadmap(a: Assessment): Promise<NewWeek[]> {
     .filter((w: NewWeek) => w.steps.length);
   return weeks;
 }
+
+// ---- mistake drill -------------------------------------------------------------
+
+export type Drill = { ids: number[]; type: "fix" | "use"; prompt: string; target: string; key: string; tip: string };
+
+/** Turn saved mistakes into up to `n` spoken drills. */
+export async function makeDrills(mistakes: DrillCandidate[], n: number): Promise<Drill[]> {
+  const list = mistakes
+    .map((m, i) => `${i + 1}. said: "${m.said}" → better: "${m.better}"${m.why ? ` (${m.why})` : ""}${m.times > 1 ? ` [made ${m.times}×]` : ""}`)
+    .join("\n");
+  const { json } = await chatJson(
+    [
+      { role: "system", content: DRILL_PROMPT },
+      { role: "user", content: `Make ${n} drills from these mistakes:\n${list}` },
+    ],
+    0.3,
+  );
+  if (!Array.isArray(json?.drills)) return [];
+  return json.drills
+    .map((d: any): Drill => ({
+      // The model numbers mistakes from 1; map back to correction ids.
+      ids: (Array.isArray(d?.ids) ? d.ids : [])
+        .flatMap((i: unknown) => mistakes[Number(i) - 1]?.ids ?? []),
+      type: d?.type === "use" ? "use" : "fix",
+      prompt: str(d?.prompt),
+      target: str(d?.target),
+      key: str(d?.key),
+      tip: str(d?.tip),
+    }))
+    .filter((d: Drill) => d.prompt && d.target && d.key)
+    .slice(0, n);
+}
+
+/** Grade a spoken drill answer: correct if the key form was said, otherwise ask the model. */
+export async function gradeDrill(drill: Drill, answer: string): Promise<{ correct: boolean; feedback: string }> {
+  const said = saidTarget(answer, drill.key);
+  const { json } = await chatJson(
+    [
+      { role: "system", content: DRILL_GRADE_PROMPT },
+      {
+        role: "user",
+        content:
+          `Drill: ${drill.prompt}\nCorrect sentence: ${drill.target}\nKey form: "${drill.key}"\nLearner's spoken answer: "${answer}"` +
+          (said ? `\nThe key form WAS used. Set "correct": true and praise briefly.` : ""),
+      },
+    ],
+    0,
+  );
+  return {
+    correct: said || json?.correct === true,
+    feedback: str(json?.feedback) || (said ? "Correct, well done!" : `We say: ${drill.target}.`),
+  };
+}
+

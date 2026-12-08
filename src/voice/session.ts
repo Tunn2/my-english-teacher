@@ -12,6 +12,7 @@ import {
   assessLevel,
   buildRoadmap,
   chat,
+  makeDrills,
   extractVocab,
   saidTarget,
   scenarioPhrases,
@@ -30,6 +31,8 @@ import * as store from "../db/store.ts";
 import { opusStreamToPcm, pcmDurationSeconds, VoiceMeter } from "./audio.ts";
 import { matchVoiceCommand } from "./commands.ts";
 import { QuizRun } from "./quiz.ts";
+import type { Exercise } from "./exercise.ts";
+import { DrillRun } from "./drill.ts";
 import { PlacementTest } from "./placement.ts";
 import { assessmentEmbed, roadmapEmbed, stepAction, stepLine } from "./roadmap.ts";
 
@@ -87,7 +90,8 @@ export class TutorSession {
   private scenarioLines: string[] = [];
   /** Who spoke during the current role-play (they get its useful phrases in their notebook). */
   private scenarioSpeakers = new Set<string>();
-  private quiz: QuizRun | null = null;
+  /** A running quiz or mistake drill (one person at a time). */
+  private exercise: Exercise | null = null;
   /** Words from /learn that each person is practising: userId → phrases not used yet. */
   private practice = new Map<string, string[]>();
   private placement: PlacementTest | null = null;
@@ -129,8 +133,8 @@ export class TutorSession {
     return this.scenario;
   }
 
-  get quizRunning() {
-    return this.quiz !== null;
+  get exerciseRunning() {
+    return this.exercise !== null;
   }
 
   /** Greet everyone (or open the role-play if one was chosen at join). */
@@ -225,8 +229,8 @@ export class TutorSession {
 
   /** Start a spoken vocabulary quiz for one person. Returns a message for the command reply. */
   async startQuiz(userId: string, count: number): Promise<{ ok: boolean; message: string }> {
-    if (this.quiz) return { ok: false, message: "A quiz is already running." };
-    if (this.placement) return { ok: false, message: "A level test is running. Try again after it." };
+    const busy = this.exerciseBlocker();
+    if (busy) return { ok: false, message: busy };
     const words = store.pickQuizVocab(userId, count);
     const person = await this.participant(userId);
     if (words.length === 0) {
@@ -235,48 +239,82 @@ export class TutorSession {
         message: `📒 ${person.name}, your notebook is empty. Keep talking and I'll collect useful words for you!`,
       };
     }
-    this.quiz = new QuizRun(userId, person.name, words);
-    const quiz = this.quiz;
-    this.enqueue(async () => {
-      const line = `Quiz time, ${person.name}! ${quiz.question()}`;
-      await this.post(`🧩 **Quiz for ${person.name}:** ${quiz.total} question(s). Answer out loud! Say "stop the quiz" to end early.\n**Q1:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`, [], "", userId);
-      this.lastSpoken = line;
-      await this.say(line);
-    });
+    this.startExercise(new QuizRun(userId, person.name, words), `Quiz time, ${person.name}!`);
     return { ok: true, message: `🧩 Starting a ${words.length}-question quiz for ${person.name}. Listen!` };
   }
 
-  private async handleQuizAnswer(quiz: QuizRun, person: Participant, text: string) {
-    const { correct, feedback, item } = await quiz.answer(text);
-    await this.post(
-      `${correct ? "✅" : "❌"} **${item.phrase}**: ${feedback}` +
-        (quiz.done ? "" : `\n**Q${quiz.results.length + 1}:** ${quiz.question().replace(/^Question \d+ of \d+\. /, "")}`),
-      [],
-      "",
-      quiz.userId,
-    );
-    if (!quiz.done) {
-      await this.say(`${feedback} ${quiz.question()}`);
-      return;
+  /** Practise someone's own past mistakes (/mistakes). */
+  async startDrill(userId: string, count: number): Promise<{ ok: boolean; message: string }> {
+    const busy = this.exerciseBlocker();
+    if (busy) return { ok: false, message: busy };
+    const person = await this.participant(userId);
+    const mistakes = store.drillCandidates(userId);
+    if (mistakes.length < 3) {
+      return {
+        ok: false,
+        message: `🔁 ${person.name}, I haven't saved enough of your mistakes yet (${mistakes.length}). Keep talking with me and try again later!`,
+      };
     }
-    await this.finishQuiz(quiz, feedback);
+    const drills = await makeDrills(mistakes, count);
+    if (drills.length === 0) return { ok: false, message: "Sorry, I couldn't make the drill this time. Please try again." };
+    if (this.exerciseBlocker()) return { ok: false, message: this.exerciseBlocker()! };
+    this.startExercise(new DrillRun(userId, person.name, drills), `Let's practise your mistakes, ${person.name}!`);
+    return { ok: true, message: `🔁 Starting a ${drills.length}-exercise mistake drill for ${person.name}. Listen!` };
   }
 
-  private async finishQuiz(quiz: QuizRun, lead = "") {
-    this.quiz = null;
+  /** Why a new exercise can't start right now (or null if it can). */
+  exerciseBlocker(): string | null {
+    if (this.exercise) return `${this.exercise.title} is already running for ${this.exercise.userName}. Try again after it.`;
+    if (this.placement) return "A level test is running. Try again after it.";
+    return null;
+  }
+
+  /** Begin an exercise: post the rules and ask the first question. */
+  startExercise(ex: Exercise, opening: string) {
+    this.exercise = ex;
+    this.enqueue(async () => {
+      await this.post(`${ex.intro()}\n**Q1:** ${ex.questionText()}`, [], "", ex.userId);
+      const line = `${opening} ${ex.question()}`;
+      this.lastSpoken = line;
+      await this.say(line);
+    });
+  }
+
+  private async handleExerciseAnswer(ex: Exercise, text: string) {
+    const reply = await ex.answer(text);
+    if (this.exercise !== ex) return; // stopped meanwhile
+    const post = reply.post ?? `${reply.correct ? "✅" : "❌"} ${reply.feedback}`;
+    const next = ex.done || reply.retry ? "" : `\n**Q${ex.results.length + 1}:** ${ex.questionText()}`;
+    await this.post(post + next, [], "", ex.userId);
+    if (reply.retry) {
+      this.lastSpoken = reply.feedback;
+      await this.say(reply.feedback);
+      return;
+    }
+    if (!ex.done) {
+      const line = `${reply.feedback} ${ex.question()}`;
+      this.lastSpoken = line;
+      await this.say(line);
+      return;
+    }
+    await this.finishExercise(ex, reply.feedback);
+  }
+
+  private async finishExercise(ex: Exercise, lead = "") {
+    this.exercise = null;
     await this.send({
       embeds: [
         new EmbedBuilder()
-          .setTitle(`🧩 Quiz result for ${quiz.userName}: ${quiz.score}/${quiz.results.length}`)
+          .setTitle(`${ex.title} result for ${ex.userName}: ${ex.score}/${ex.results.length}`)
           .setColor(0x1abc9c)
           .setDescription(
-            quiz.results.map((r) => `${r.correct ? "✅" : "❌"} ${r.phrase}`).join("\n") ||
+            ex.results.map((r) => `${r.correct ? "✅" : "❌"} ${r.label}${r.note ? ` (${r.note})` : ""}`).join("\n").slice(0, 4000) ||
               "No questions answered.",
           ),
       ],
-    }, quiz.userId);
-    if (quiz.results.length >= 3) await this.tickStep(quiz.userId, "quiz");
-    const line = quiz.results.length ? quiz.finalLine() : `Okay, quiz stopped. Let's keep talking!`;
+    }, ex.userId);
+    if (ex.kind === "quiz" && ex.results.length >= 3) await this.tickStep(ex.userId, "quiz");
+    const line = ex.results.length ? ex.finalLine() : `Okay, stopped. Let's keep talking!`;
     this.remember(null, line);
     await this.say(lead ? `${lead} ${line}` : line);
   }
@@ -286,7 +324,7 @@ export class TutorSession {
   /** Start the spoken placement test for one person. */
   async startPlacement(userId: string): Promise<{ ok: boolean; message: string }> {
     if (this.placement) return { ok: false, message: "A level test is already running." };
-    if (this.quiz) return { ok: false, message: "A quiz is running. Try again after it." };
+    if (this.exercise) return { ok: false, message: `${this.exercise.title} is running. Try again after it.` };
     const person = await this.participant(userId);
     const test = new PlacementTest(userId, person.name);
     this.placement = test;
@@ -423,7 +461,7 @@ export class TutorSession {
     this.connection.destroy();
     sessions.delete(this.guild.id);
     store.endSession(this.sessionId);
-    this.quiz = null;
+    this.exercise = null;
     this.placement = null;
     if (this.scenario) await this.postScenarioPhrases();
 
@@ -478,8 +516,8 @@ export class TutorSession {
     if (this.listening.has(userId)) return;
     // While the tutor is transcribing/thinking, ignore new speech (simple turn-taking).
     if (this.phase === "thinking") return;
-    // During a quiz, only the person being quizzed is listened to.
-    if (this.quiz && userId !== this.quiz.userId) return;
+    // During an exercise, only the person doing it is listened to.
+    if (this.exercise && userId !== this.exercise.userId) return;
     if (this.placement && userId !== this.placement.userId) return;
 
     this.listening.add(userId);
@@ -547,7 +585,7 @@ export class TutorSession {
 
     // 1) Spoken requests the bot handles itself (no language model needed).
     const command = matchVoiceCommand(text);
-    if (command === "stop-quiz" && this.quiz) return this.finishQuiz(this.quiz);
+    if (command === "stop-quiz" && this.exercise?.userId === userId) return this.finishExercise(this.exercise);
     if (command === "stop-quiz" && this.placement && this.placement.userId === userId) {
       return this.finishPlacement(this.placement, true);
     }
@@ -568,7 +606,7 @@ export class TutorSession {
 
     // 2) Level-test and quiz answers.
     if (this.placement && this.placement.userId === userId) return this.handlePlacementAnswer(this.placement, text);
-    if (this.quiz && this.quiz.userId === userId) return this.handleQuizAnswer(this.quiz, person, text);
+    if (this.exercise && this.exercise.userId === userId) return this.handleExerciseAnswer(this.exercise, text);
 
     // 3) Normal conversation (or role-play).
     if (this.scenario) {
