@@ -19,15 +19,11 @@ import {
   progress,
   quiz,
   scenario,
-  test,
   vocab,
-  youtube,
 } from "./commands/index.ts";
 import { deliverSummaries, sessions } from "./voice/session.ts";
 
 const commands = new Collection<string, any>();
-commands.set(test.data.name, test);
-commands.set(youtube.data.name, youtube);
 commands.set(joinVoiceChannelCommand.data.name, joinVoiceChannelCommand);
 commands.set(mode.data.name, mode);
 commands.set(leave.data.name, leave);
