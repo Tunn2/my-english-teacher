@@ -51,6 +51,8 @@ const TALK_STEP_SENTENCES = 6;
 const MAX_HISTORY_TURNS = 30;
 /** How much real voice it takes to interrupt the tutor while it's talking. */
 const BARGE_IN_MS = 400;
+/** How long playback may wait for the next sentence before giving up. */
+const MAX_SPEECH_GAP_MS = 10_000;
 /** Speaking speed after "slower please". */
 const SLOW_SPEED = 0.8;
 
@@ -122,7 +124,10 @@ export class TutorSession {
     this.mode = opts.mode;
     this.sessionId = store.startSession(this.guild.id, this.channelId, this.mode);
 
-    this.player = createAudioPlayer();
+    // While the next sentence is still being generated, the player sends silence.
+    // The default gives up after 5 empty frames (100 ms) and cuts off the rest of
+    // the reply; a long sentence can take a few seconds, so wait up to 10 s.
+    this.player = createAudioPlayer({ behaviors: { maxMissedFrames: Math.round(MAX_SPEECH_GAP_MS / 20) } });
     this.player.on("error", (err) => console.error("Audio player error:", err));
     this.connection.subscribe(this.player);
 

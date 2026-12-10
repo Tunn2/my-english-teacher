@@ -229,6 +229,7 @@ src/
 │   ├── ai.ts                 Replies (LLM), vocabulary, /learn words, quiz and drill grading, shadowing scores, phrases, memory notes, summaries
 │   ├── scenarios.ts          Role-play situations
 │   ├── local-audio.ts        Whisper (listening), Kokoro and `say` (speaking), noise filtering
+│   ├── kokoro-worker.ts      Runs Kokoro in a worker thread so speech generation never blocks playback
 │   └── prompts.ts            Friend/teacher personas and memory prompts
 └── db/store.ts               SQLite storage: users, sessions, messages, corrections, vocabulary, levels, roadmaps, drill results, pronunciation
 build.ts                      Registers slash commands with Discord

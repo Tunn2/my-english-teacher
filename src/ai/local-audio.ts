@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
+import type { KokoroRequest, KokoroResponse } from "./kokoro-worker.ts";
 
 const run = promisify(execFile);
 
@@ -232,7 +234,9 @@ export async function speakLocal(text: string, speedFactor = 1): Promise<Readabl
 // Kokoro: a small neural voice (≈80 MB) that sounds far more human than `say`.
 // ---------------------------------------------------------------------------
 
-const KOKORO_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
+// The model itself runs in a worker thread (see kokoro-worker.ts), so the main
+// thread stays free to send Discord a voice packet every 20 ms.
+
 const KOKORO_VOICE = () => process.env.KOKORO_VOICE ?? "af_heart";
 /** 1.0 = Kokoro's normal pace; lower is slower. */
 const KOKORO_SPEED = () => Number(process.env.KOKORO_SPEED ?? "1.0") || 1.0;
@@ -242,46 +246,62 @@ const KOKORO_PAUSE_MS = () => Number(process.env.KOKORO_PAUSE_MS ?? "200") || 0;
 /** Silence in Discord's format: 48 kHz × 2 channels × 2 bytes = 192 bytes/ms. */
 const silence = (ms: number) => Buffer.alloc(ms * 192);
 
-let kokoro: Promise<any> | null = null;
+let worker: Worker | null = null;
+let ready: Promise<void> | null = null;
+let nextId = 1;
+const pending = new Map<number, { resolve: (pcm: Buffer) => void; reject: (err: Error) => void }>();
+
+function kokoroWorker(): Worker {
+  if (worker) return worker;
+  const w = new Worker(new URL("./kokoro-worker.ts", import.meta.url));
+  w.unref(); // don't keep the process alive just for the voice
+  w.on("message", (msg: KokoroResponse | { ready: true }) => {
+    if ("ready" in msg) return;
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if (msg.ok) p.resolve(Buffer.from(msg.pcm));
+    else p.reject(new Error(`Kokoro failed: ${msg.error}`));
+  });
+  w.on("error", (err) => console.error("Kokoro worker error:", err));
+  w.on("exit", (code) => {
+    // Fail anything still waiting, and start a fresh worker next time.
+    for (const p of pending.values()) p.reject(new Error(`Kokoro worker stopped (exit code ${code})`));
+    pending.clear();
+    worker = null;
+    ready = null;
+  });
+  worker = w;
+  return w;
+}
+
 /** Load Kokoro once (downloads ~80 MB on the very first run, then cached). */
-export function loadKokoro(): Promise<any> {
-  kokoro ??= import("kokoro-js").then(({ KokoroTTS }) =>
-    KokoroTTS.from_pretrained(KOKORO_MODEL, { dtype: "q8", device: "cpu" }),
-  );
-  return kokoro;
+export function loadKokoro(): Promise<void> {
+  if (ready) return ready;
+  const w = kokoroWorker();
+  ready = new Promise<void>((resolve, reject) => {
+    const onMessage = (msg: { ready?: true }) => {
+      if (!msg.ready) return;
+      w.off("message", onMessage);
+      w.off("exit", onExit);
+      resolve();
+    };
+    const onExit = (code: number) => reject(new Error(`Kokoro worker stopped while loading (exit code ${code})`));
+    w.on("message", onMessage);
+    w.once("exit", onExit);
+    w.postMessage({ warmUp: true });
+  });
+  return ready;
 }
 
-/** Kokoro outputs 24 kHz mono float32 → Discord wants 48 kHz stereo s16le. */
-function kokoroToDiscordPcm(samples: Float32Array): Buffer {
-  const out = Buffer.alloc(samples.length * 2 * 2 * 2); // 2× rate, 2 ch, 2 bytes
-  const toInt = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
-  for (let i = 0; i < samples.length; i++) {
-    const a = samples[i];
-    const b = i + 1 < samples.length ? samples[i + 1] : a;
-    const s1 = toInt(a);
-    const s2 = toInt((a + b) / 2); // linear interpolation for the in-between sample
-    const off = i * 8;
-    out.writeInt16LE(s1, off);
-    out.writeInt16LE(s1, off + 2);
-    out.writeInt16LE(s2, off + 4);
-    out.writeInt16LE(s2, off + 6);
-  }
-  return out;
-}
-
-/**
- * Kokoro pads each clip with ~0.3 s of silence before and ~0.5 s after.
- * Trim it (keeping a small margin so soft sounds aren't clipped), so the
- * gap between sentences is just the pause we choose.
- */
-function trimSilence(samples: Float32Array, threshold = 0.01, marginMs = 40): Float32Array {
-  const margin = Math.round((24000 * marginMs) / 1000); // Kokoro is 24 kHz
-  let start = 0;
-  let end = samples.length - 1;
-  while (start < samples.length && Math.abs(samples[start]) < threshold) start++;
-  while (end > start && Math.abs(samples[end]) < threshold) end--;
-  if (start >= end) return samples;
-  return samples.subarray(Math.max(0, start - margin), Math.min(samples.length, end + 1 + margin));
+/** One sentence → 48 kHz stereo s16le PCM, generated in the worker. */
+function generateSentence(text: string, voice: string, speed: number): Promise<Buffer> {
+  const w = kokoroWorker();
+  const id = nextId++;
+  return new Promise<Buffer>((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    w.postMessage({ id, text, voice, speed } satisfies KokoroRequest);
+  });
 }
 
 /** Split into sentences so playback can start after the first one is ready. */
@@ -295,16 +315,21 @@ function sentences(text: string): string[] {
  * generated sentence by sentence so the bot starts talking quickly.
  */
 export async function speakKokoro(text: string, speedFactor = 1): Promise<Readable> {
-  const tts = await loadKokoro();
+  await loadKokoro();
   const voice = KOKORO_VOICE();
   const speed = KOKORO_SPEED() * speedFactor;
   const pauseMs = Math.round(KOKORO_PAUSE_MS() / Math.min(1, speedFactor)); // slower → longer pauses
   const parts = sentences(text);
+  // Start the first sentence right away. The no-op catch only stops an unhandled
+  // rejection if playback is cancelled before it is read; the generator still sees the error.
+  const first = generateSentence(parts[0] ?? text, voice, speed);
+  first.catch(() => {});
   async function* generate() {
     for (let i = 0; i < parts.length; i++) {
       const sentence = parts[i];
-      const audio = await tts.generate(sentence, { voice, speed });
-      yield kokoroToDiscordPcm(trimSilence(audio.audio as Float32Array));
+      // The next sentence is generated while this one plays. Ask for only one at
+      // a time, so after an interruption the worker isn't busy with old sentences.
+      yield await (i === 0 ? first : generateSentence(sentence, voice, speed));
       if (i < parts.length - 1) {
         // A short breath between sentences; a little longer after a question.
         const ms = /\?["')\]]*$/.test(sentence) ? Math.round(pauseMs * 1.4) : pauseMs;
