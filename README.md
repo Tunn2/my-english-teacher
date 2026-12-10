@@ -212,7 +212,9 @@ Everything is optional except the Discord settings. Set these in `.env`.
 ```
 src/
 ├── index.ts                  Discord client, command routing, auto-end when the channel empties
-├── commands/                 Slash commands (join-channel, mode, leave, progress, forget-me)
+├── commands/                 One file per slash command (join-channel, mode, scenario, learn,
+│                             vocab, quiz, mistakes, shadow, level-test, roadmap, progress,
+│                             leave, forget-me); test.ts and youtube.ts are unused placeholders
 ├── voice/
 │   ├── session.ts            One tutoring session: turn queue, barge-in, role-play, saving, summaries
 │   ├── commands.ts           Spoken requests ("say that again", "slower please", "stop the quiz")
